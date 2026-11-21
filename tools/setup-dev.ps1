@@ -7,7 +7,8 @@
   (src/TrayTra.Worker/pyproject.toml, including the dev extras pytest + PyInstaller).
   Debug builds of TrayTra.exe find this .venv automatically and run the worker from source.
 
-  Requires Python 3.12 x64 (https://www.python.org/downloads/ or `winget install Python.Python.3.12`).
+  Requires Python 3.12 for the PC's CPU: x64, or ARM64 on Windows on ARM
+  (https://www.python.org/downloads/ or `winget install Python.Python.3.12`).
 
 .PARAMETER Python
   Python 3.12 interpreter to create the venv with. Default: the "py -3.12" launcher.

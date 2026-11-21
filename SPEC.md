@@ -41,7 +41,7 @@ Working rules:
 
 | Part | Choice |
 |---|---|
-| OS | Windows 10 (21H2+) and Windows 11, x64 first; macOS and Linux later (Section 13) |
+| OS | Windows 10 (21H2+) and Windows 11, x64, plus Windows 11 on ARM (native ARM64 build, separate setup); macOS and Linux later (Section 13) |
 | Language / runtime | C# on **.NET 10 LTS** (fall back to .NET 8 LTS only if a dependency requires it) |
 | Settings UI | **WPF** with Fluent theme; Light / Dark / Follow Windows |
 | Tray | WPF-compatible tray icon (e.g. H.NotifyIcon.Wpf) or WinForms `NotifyIcon` — pick the most reliable, justify it |

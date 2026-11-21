@@ -1,8 +1,9 @@
 # Publishes a GitHub Release when a version tag is pushed, e.g.:
 #   git tag v0.1.0
 #   git push origin v0.1.0
-# Checks the tag matches the version in the code, runs all tests, builds the setup program and
-# attaches it (with its SHA-256) to the release. Release notes come from CHANGELOG.md.
+# Checks the tag matches the version in the code, then builds and tests natively on x64 and ARM64
+# Windows, builds one setup program per architecture and attaches both (with their SHA-256) to the
+# release. Release notes come from CHANGELOG.md.
 name: Release
 
 on:
@@ -13,9 +14,8 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    runs-on: windows-latest
-    timeout-minutes: 45
+  check:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -35,6 +35,22 @@ jobs:
             throw "CHANGELOG.md has no '## [$tag]' section."
           }
 
+  # Tests and the frozen Python worker, natively per CPU (PyInstaller cannot cross-compile).
+  build:
+    name: build (${{ matrix.arch }})
+    needs: check
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
@@ -43,6 +59,7 @@ jobs:
         id: python
         with:
           python-version: '3.12'
+          architecture: ${{ matrix.arch }}
           cache: pip
           cache-dependency-path: src/TrayTra.Worker/pyproject.toml
 
@@ -62,6 +79,28 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Python tests failed' }
           Pop-Location
 
+      - name: Build the transcription worker
+        shell: pwsh
+        run: ./tools/build-worker.ps1 -Configuration Release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: worker-${{ matrix.arch }}
+          path: artifacts/app/Release/worker/
+          retention-days: 3
+
+  # Both setup programs, built on x64 (.NET cross-publishes the ARM64 app; Inno Setup is x86).
+  package:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
       - name: Install Inno Setup
         shell: pwsh
         run: |
@@ -69,18 +108,29 @@ jobs:
             choco install innosetup -y --no-progress
           }
 
-      - name: Build the setup program
-        shell: pwsh
-        run: ./tools/build-installer.ps1
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: worker-*
+          path: artifacts/workers
 
-      - name: Checksum and release notes
+      - name: Build the setup programs
+        shell: pwsh
+        run: |
+          foreach ($arch in 'x64', 'arm64') {
+            ./tools/build-installer.ps1 -Arch $arch -WorkerDir "artifacts/workers/worker-$arch"
+          }
+
+      - name: Checksums and release notes
         shell: pwsh
         run: |
           $v = '${{ github.ref_name }}'.TrimStart('v')
-          $name = "TrayTra-Setup-$v.exe"
-          $exe = "artifacts/installer/$name"
-          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $name" | Out-File -Encoding ascii "$exe.sha256"
+          $hashes = @{}
+          foreach ($arch in 'x64', 'arm64') {
+            $name = "TrayTra-Setup-$v-$arch.exe"
+            $exe = "artifacts/installer/$name"
+            $hashes[$arch] = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$($hashes[$arch])  $name" | Out-File -Encoding ascii "$exe.sha256"
+          }
 
           # This version's section of CHANGELOG.md, without its heading.
           $lines = Get-Content CHANGELOG.md -Encoding utf8
@@ -91,10 +141,18 @@ jobs:
             $body += $lines[$i]
           }
           $notes = @($body) + @(
-            '', '### Install',
-            "Download **$name** below and run it. Setup downloads the English speech model (about 465 MB).",
+            '', '### Install', '',
+            '| Your PC | Download |',
+            '|---|---|',
+            "| Windows 10 / 11, Intel or AMD (x64) | **TrayTra-Setup-$v-x64.exe** |",
+            "| Windows 11 on ARM, e.g. Snapdragon (ARM64) | **TrayTra-Setup-$v-arm64.exe** |",
+            '',
+            'Not sure which one? *Settings* > *System* > *About* > *System type* says "x64-based processor" or "ARM-based processor".',
+            'Setup downloads the English speech model (about 465 MB).',
             'Windows may show "Windows protected your PC" because the setup is not code-signed yet: choose *More info* then *Run anyway*.',
-            '', "SHA-256 of ``$name``: ``$hash``")
+            '', '### SHA-256', '',
+            "- ``TrayTra-Setup-$v-x64.exe``: ``$($hashes['x64'])``",
+            "- ``TrayTra-Setup-$v-arm64.exe``: ``$($hashes['arm64'])``")
           $notes | Out-File -Encoding utf8 release-notes.md
 
       - name: Publish the GitHub Release

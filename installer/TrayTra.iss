@@ -9,8 +9,12 @@
 #ifndef AppVersion
   #define AppVersion "0.1.0"
 #endif
+; x64 or arm64; PublishDir must hold a build for the same architecture.
+#ifndef Arch
+  #define Arch "x64"
+#endif
 #ifndef PublishDir
-  #define PublishDir "..\artifacts\publish\app"
+  #define PublishDir "..\artifacts\publish\app-" + Arch
 #endif
 
 #define AppName "TrayTra"
@@ -32,13 +36,23 @@ DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
+#if Arch == "arm64"
+; Native build for Windows on ARM (Windows 11, ARM64).
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+MinVersion=10.0.22000
+#elif Arch == "x64"
+; x64 PCs; also runs on Windows 11 ARM PCs through x64 emulation.
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 ; Windows 10 2004 (build 19041) or later, as the app requires.
 MinVersion=10.0.19041
+#else
+  #error Arch must be x64 or arm64
+#endif
 LicenseFile=THIRD-PARTY-NOTICES.txt
 OutputDir=..\artifacts\installer
-OutputBaseFilename=TrayTra-Setup-{#AppVersion}
+OutputBaseFilename=TrayTra-Setup-{#AppVersion}-{#Arch}
 SetupIconFile=..\assets\icons\app.ico
 ; Logo in the top-right corner of the setup pages (Inno picks the size for the display scale).
 WizardSmallImageFile=..\assets\icons\wizard-small-55.bmp,..\assets\icons\wizard-small-69.bmp,..\assets\icons\wizard-small-83.bmp,..\assets\icons\wizard-small-110.bmp,..\assets\icons\wizard-small-138.bmp

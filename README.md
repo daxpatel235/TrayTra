@@ -8,7 +8,8 @@ computer: no audio or text is sent anywhere by TrayTra. See [SPEC.md](SPEC.md) f
 
 | Platform | Status |
 |---|---|
-| Windows 10 (2004+) and 11, x64 | Available |
+| Windows 10 (2004+) and 11, x64 (Intel / AMD) | Available |
+| Windows 11 on ARM (ARM64, e.g. Snapdragon) | Available |
 | macOS | Planned |
 | Linux | Planned |
 
@@ -17,7 +18,15 @@ toggle / smart; pause / resume; cancel; crash recovery; English transcription wi
 TDT 0.6B v2 + Silero VAD; Both-mode transcripts merged by time with `[Me]` / `[Device]` labels.
 See [CHANGELOG.md](CHANGELOG.md).
 
-**Download (Windows):** get `TrayTra-Setup-0.1.0.exe` from the GitHub *Releases* page and run it.
+**Download (Windows):** from the GitHub *Releases* page, get the setup for your PC and run it:
+
+| Your PC | Setup |
+|---|---|
+| Windows 10 / 11, Intel or AMD (x64) | `TrayTra-Setup-0.1.0-x64.exe` |
+| Windows 11 on ARM (ARM64) | `TrayTra-Setup-0.1.0-arm64.exe` |
+
+Not sure? *Settings* → *System* → *About* → *System type* says "x64-based processor" or
+"ARM-based processor".
 
 ## Architecture
 
@@ -39,9 +48,9 @@ need Python installed.
 
 ## Requirements (Windows build)
 
-- Windows 10 2004+ or Windows 11, x64
+- Windows 10 2004+ or Windows 11, x64 or ARM64
 - [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (`winget install Microsoft.DotNet.SDK.10`)
-- Python 3.12 x64 (`winget install Python.Python.3.12`)
+- Python 3.12 for the PC's CPU, x64 or ARM64 (`winget install Python.Python.3.12`)
 - About 1 GB free disk space for the English model
 
 ## First-time setup
@@ -85,11 +94,15 @@ NumPy, sherpa-onnx and ONNX Runtime).
 Needs Inno Setup 6 (`winget install JRSoftware.InnoSetup`) and the `.venv` from `tools\setup-dev.ps1`.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
+powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1              # this PC's CPU
+powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1 -Arch arm64 -WorkerDir <arm64 worker folder>
 ```
 
-Output: `artifacts\installer\TrayTra-Setup-<version>.exe` (≈ 67 MB). The version comes from
-`<Version>` in `Directory.Build.props`. The setup:
+Output: `artifacts\installer\TrayTra-Setup-<version>-<arch>.exe` (≈ 67 MB), one setup per CPU:
+`x64` or `arm64`. The version comes from `<Version>` in `Directory.Build.props`. The .NET app
+cross-compiles, but the frozen Python worker must be built on a PC with the same CPU, so an ARM64
+setup built on an x64 PC needs a worker folder from an ARM64 PC (GitHub Actions does this for you).
+The script checks that both executables match the chosen CPU. The setup:
 
 - installs a self-contained TrayTra (includes the .NET runtime and the frozen Python worker, so
   nothing else has to be installed) into `C:\Program Files\TrayTra\`;
@@ -104,12 +117,13 @@ The installer is not code-signed yet, so Windows SmartScreen shows "Windows prot
 ## CI and releases (GitHub Actions)
 
 - **CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)): every push to `main` and every pull
-  request builds the solution and runs the C# and Python tests on `windows-latest`. Tests that need
-  the speech models are skipped there.
+  request builds the solution and runs the C# and Python tests natively on x64 (`windows-latest`)
+  and ARM64 (`windows-11-arm`) Windows. Tests that need the speech models are skipped there.
 - **Release** ([.github/workflows/release.yml](.github/workflows/release.yml)): pushing a tag
   `vX.Y.Z` checks that the tag matches the version in the code and that `CHANGELOG.md` has a
-  `## [X.Y.Z]` section, runs all tests, builds `TrayTra-Setup-X.Y.Z.exe`, and publishes a GitHub
-  Release with the setup, its SHA-256 and the changelog section as release notes.
+  `## [X.Y.Z]` section, runs all tests on x64 and ARM64, builds the worker on each, then builds
+  `TrayTra-Setup-X.Y.Z-x64.exe` and `TrayTra-Setup-X.Y.Z-arm64.exe` and publishes a GitHub Release
+  with both setups, their SHA-256 and the changelog section as release notes.
 
 To make a release:
 

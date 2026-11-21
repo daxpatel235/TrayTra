@@ -12,7 +12,12 @@
     <AssemblyTitle>TrayTra</AssemblyTitle>
     <ApplicationIcon>..\..\assets\icons\app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <!-- win-x64 or win-arm64 (TrayTraArch, Directory.Build.props). Each architecture gets its own
+         intermediate folder so switching never reuses the other one's apphost or compiled code. -->
+    <RuntimeIdentifier>win-$(TrayTraArch)</RuntimeIdentifier>
+    <PlatformTarget Condition="'$(TrayTraArch)' == 'arm64'">ARM64</PlatformTarget>
+    <PlatformTarget Condition="'$(TrayTraArch)' != 'arm64'">x64</PlatformTarget>
+    <IntermediateOutputPath>$(BaseIntermediateOutputPath)$(Configuration)\$(TrayTraArch)\</IntermediateOutputPath>
     <SelfContained>false</SelfContained>
     <OutputPath>$(TrayTraAppOutput)</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>

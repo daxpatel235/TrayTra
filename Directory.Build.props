@@ -4,16 +4,21 @@
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Platforms>x64</Platforms>
-    <PlatformTarget>x64</PlatformTarget>
+    <!-- CPU architecture: x64 or arm64. Defaults to the build machine's; override with
+         -p:TrayTraArch=arm64 to cross-publish (tools\build-installer.ps1 -Arch arm64). -->
+    <TrayTraArch Condition="'$(TrayTraArch)' == '' and '$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)' == 'Arm64'">arm64</TrayTraArch>
+    <TrayTraArch Condition="'$(TrayTraArch)' == ''">x64</TrayTraArch>
+    <Platforms>x64;ARM64</Platforms>
+    <!-- Libraries and tests are plain .NET and run on any CPU; only TrayTra.exe is built per architecture. -->
+    <PlatformTarget>AnyCPU</PlatformTarget>
 
     <Version>0.1.0</Version>
     <Product>TrayTra</Product>
     <Company>TrayTra</Company>
-    <Copyright>Copyright Â© 2026 TrayTra</Copyright>
+    <Copyright>Copyright © 2026 Dax Patel</Copyright>
 
     <!-- Both executables are built into ONE folder so TrayTra.exe can find TrayTra.Worker.exe,
          exactly like the installed layout in C:\Program Files\TrayTra\. -->
-    <TrayTraAppOutput>$(MSBuildThisFileDirectory)artifacts\app\$(Configuration)\</TrayTraAppOutput>
+    <TrayTraAppOutput Condition="'$(TrayTraAppOutput)' == ''">$(MSBuildThisFileDirectory)artifacts\app\$(Configuration)\</TrayTraAppOutput>
   </PropertyGroup>
 </Project>

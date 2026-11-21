@@ -4,7 +4,8 @@ All notable changes to TrayTra. Versions follow [Semantic Versioning](https://se
 
 ## [0.1.0] - 2026-11-21
 
-First release, for Windows 10 and 11 (macOS and Linux versions are planned). Offline
+First release, for Windows 10 and 11 on x64 and Windows 11 on ARM, with a separate setup
+for each (macOS and Linux versions are planned). Offline
 speech-to-text in the system tray: nothing you say or play is sent anywhere; the internet is only
 used by the installer to download the speech model.
 

@@ -1,4 +1,5 @@
-# Builds TrayTra and runs all tests (C# and Python) on every push to main and every pull request.
+# Builds TrayTra and runs all tests (C# and Python) on every push to main and every pull request,
+# natively on both x64 and ARM64 Windows.
 name: CI
 
 on:
@@ -16,7 +17,16 @@ concurrency:
 
 jobs:
   build-and-test:
-    runs-on: windows-latest
+    name: build-and-test (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -29,6 +39,7 @@ jobs:
         id: python
         with:
           python-version: '3.12'
+          architecture: ${{ matrix.arch }}
           cache: pip
           cache-dependency-path: src/TrayTra.Worker/pyproject.toml
 
@@ -51,5 +62,5 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-results
+          name: test-results-${{ matrix.arch }}
           path: TestResults/
