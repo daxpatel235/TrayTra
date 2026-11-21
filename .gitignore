@@ -1,0 +1,26 @@
+# .NET
+bin/
+obj/
+artifacts/
+TestResults/
+.vs/
+*.user
+*.suo
+*.dmp
+
+# Python
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+*.spec
+build/
+dist/
+
+# Local / generated
+.claude/
+.vscode/
+*.log
+release-notes.md
+*.sha256
+models/

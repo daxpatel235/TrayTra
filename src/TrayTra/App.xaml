@@ -1,0 +1,7 @@
+<Application x:Class="TrayTra.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             ShutdownMode="OnExplicitShutdown">
+    <!-- No StartupUri: TrayTra has no main window, only the tray icon (and, from Phase 3, Settings). -->
+    <Application.Resources />
+</Application>

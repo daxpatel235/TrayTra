@@ -1,0 +1,51 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The always-running tray process: tray icon + menu, global shortcuts, recording, job queue.
+       It never loads a speech model (that happens in TrayTra.Worker.exe), so it stays light. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <!-- 10.0.19041 = Windows 10 2004; needed for toast notifications and, later, process loopback. -->
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+    <UseWPF>true</UseWPF>
+    <RootNamespace>TrayTra</RootNamespace>
+    <AssemblyName>TrayTra</AssemblyName>
+    <AssemblyTitle>TrayTra</AssemblyTitle>
+    <ApplicationIcon>..\..\assets\icons\app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <OutputPath>$(TrayTraAppOutput)</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+
+    <!-- Keep the idle footprint small (SPEC: < 80 MB). -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+
+    <!-- WPF0001: Fluent ThemeMode is marked experimental in .NET 10 but is the supported way to get the theme. -->
+    <NoWarn>$(NoWarn);WPF0001</NoWarn>
+    <!-- Required by source-generated [LibraryImport] P/Invokes. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- WPF's implicit usings leave out System.IO (to avoid a clash with System.Windows.Shapes.Path). -->
+    <Using Include="System.IO" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TrayTra.Core\TrayTra.Core.csproj" />
+    <!-- The transcription worker is Python (src/TrayTra.Worker). Debug builds run it from source via
+         the repo's .venv; tools/build-worker.ps1 freezes it into <output>\worker\ for release. -->
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="H.NotifyIcon.Wpf" Version="2.4.1" />
+    <PackageReference Include="NAudio.Wasapi" Version="3.3.0" />
+    <PackageReference Include="Microsoft.Toolkit.Uwp.Notifications" Version="7.1.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="..\..\assets\icons\app.ico" Link="assets\icons\app.ico" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

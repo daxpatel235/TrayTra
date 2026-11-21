@@ -1,0 +1,19 @@
+<Project>
+  <!-- Shared settings for every project in the solution. -->
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Platforms>x64</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
+
+    <Version>0.1.0</Version>
+    <Product>TrayTra</Product>
+    <Company>TrayTra</Company>
+    <Copyright>Copyright Â© 2026 TrayTra</Copyright>
+
+    <!-- Both executables are built into ONE folder so TrayTra.exe can find TrayTra.Worker.exe,
+         exactly like the installed layout in C:\Program Files\TrayTra\. -->
+    <TrayTraAppOutput>$(MSBuildThisFileDirectory)artifacts\app\$(Configuration)\</TrayTraAppOutput>
+  </PropertyGroup>
+</Project>

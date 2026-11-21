@@ -1,0 +1,36 @@
+TrayTra - third-party components and licenses
+==============================================
+
+TrayTra is an offline speech-to-text app. Everything runs on this PC: no audio or text is
+sent anywhere by TrayTra. The internet is used only during setup, to download the speech
+models listed below from the official sherpa-onnx releases on GitHub (each file is checked
+against a SHA-256 hash before it is installed).
+
+Speech models (downloaded during setup)
+---------------------------------------
+NVIDIA Parakeet TDT 0.6B v2 (English speech recognition)
+  Copyright (c) NVIDIA Corporation.
+  Licensed under the Creative Commons Attribution 4.0 International License (CC-BY-4.0):
+  https://creativecommons.org/licenses/by/4.0/
+  Original model: https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2
+  The int8 ONNX conversion used by TrayTra is published by the sherpa-onnx project (k2-fsa).
+
+Silero VAD (voice activity detection)
+  Copyright (c) Silero Team. MIT License. https://github.com/snakers4/silero-vad
+
+Software included in TrayTra
+----------------------------
+sherpa-onnx (k2-fsa)                     Apache License 2.0   https://github.com/k2-fsa/sherpa-onnx
+ONNX Runtime (Microsoft)                 MIT License          https://github.com/microsoft/onnxruntime
+NAudio (Mark Heath and contributors)     MIT License          https://github.com/naudio/NAudio
+H.NotifyIcon (havendv)                   MIT License          https://github.com/HavenDV/H.NotifyIcon
+Windows Community Toolkit (Microsoft)    MIT License          https://github.com/CommunityToolkit/WindowsCommunityToolkit
+Serilog                                  Apache License 2.0   https://github.com/serilog/serilog
+.NET Runtime and WPF (Microsoft)         MIT License          https://github.com/dotnet/runtime
+Python (Python Software Foundation)      PSF License          https://docs.python.org/3/license.html
+NumPy                                    BSD 3-Clause         https://numpy.org/doc/stable/license.html
+PyInstaller bootloader                   GPL-2.0 with the PyInstaller bootloader exception, which
+                                         permits distributing the frozen worker under any license.
+                                         https://github.com/pyinstaller/pyinstaller
+
+The full license texts are available at the links above.

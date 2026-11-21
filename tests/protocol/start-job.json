@@ -1,0 +1,34 @@
+{
+  "type": "start-job",
+  "Job": {
+    "JobId": "20261120-214503-both-ab12",
+    "Mode": "Both",
+    "StartedAt": "2026-11-20T21:45:03+05:30",
+    "Tracks": [
+      { "Label": "Me", "WavPath": "C:\\r\\mic.wav", "Source": "Mic" },
+      { "Label": "Device", "WavPath": "C:\\r\\device.wav", "Source": "Device" }
+    ],
+    "Language": "English",
+    "Model": {
+      "Id": "parakeet-v2-en",
+      "DisplayName": "Parakeet v2",
+      "Kind": "NemoTransducer",
+      "Encoder": "encoder.int8.onnx",
+      "Decoder": "decoder.int8.onnx",
+      "Joiner": "joiner.int8.onnx",
+      "Tokens": "tokens.txt",
+      "License": "CC-BY-4.0 (NVIDIA)"
+    },
+    "ModelDir": "C:\\m\\parakeet-v2-en",
+    "VadModelPath": "C:\\m\\silero-vad\\silero_vad.onnx",
+    "VadThreshold": 0.4,
+    "NumThreads": 6,
+    "Output": {
+      "Folder": "C:\\out",
+      "FileNamePattern": "x_{mode}",
+      "IncludeHeader": true,
+      "Timestamps": "EveryLine",
+      "Layout": "Paragraphs"
+    }
+  }
+}

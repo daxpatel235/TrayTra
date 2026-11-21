@@ -1,0 +1,27 @@
+[project]
+name = "traytra-worker"
+version = "0.1.0"
+description = "TrayTra transcription worker: loads a speech model, transcribes recordings, writes transcripts."
+requires-python = ">=3.12,<3.13"
+# Exact pins: the worker is shipped frozen (PyInstaller), so builds must be reproducible.
+dependencies = [
+    "numpy==2.5.5",
+    "sherpa-onnx==2.0.2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.2.0",
+    "pyinstaller==6.22.3",
+]
+
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["traytra_worker"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
