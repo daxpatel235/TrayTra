@@ -1,3 +1,5 @@
+<img src="assets/icons/logo.png" alt="TrayTra logo" width="96" align="right">
+
 # TrayTra
 
 Offline speech-to-text that lives in your system tray. Press a shortcut, speak (or play a
@@ -132,7 +134,8 @@ git push origin main vX.Y.Z
 | Pause / resume all shortcuts | `Ctrl+Alt+F12` |
 
 - Push-to-talk presses shorter than 0.5 s are ignored. Only one recording at a time.
-- Tray icon: grey idle, red mic, blue device, purple both, orange transcribing.
+- Tray icon: the TrayTra logo (blue on white) when idle; red while recording the mic, blue for
+  device, purple for both, orange while transcribing.
 - **Device mode** records the Windows default output (followed if you switch to headphones
   mid-recording) or the output chosen in the tray menu → *Capture From* / Settings → Audio. While
   nothing plays, silence is recorded, so timestamps stay right.
@@ -191,7 +194,7 @@ tools/                  setup-dev.ps1, get-models.ps1, build-worker.ps1, build-i
                         set-version.ps1, make-icons.ps1
 installer/              Inno Setup script (TrayTra.iss) and third-party notices
 .github/workflows/      CI (build + tests) and release (setup .exe → GitHub Release)
-assets/icons/           app.ico
+assets/icons/           app.ico, logo.png, installer images (all drawn by tools/make-icons.ps1)
 ```
 
 ## License

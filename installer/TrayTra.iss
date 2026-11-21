@@ -40,6 +40,8 @@ LicenseFile=THIRD-PARTY-NOTICES.txt
 OutputDir=..\artifacts\installer
 OutputBaseFilename=TrayTra-Setup-{#AppVersion}
 SetupIconFile=..\assets\icons\app.ico
+; Logo in the top-right corner of the setup pages (Inno picks the size for the display scale).
+WizardSmallImageFile=..\assets\icons\wizard-small-55.bmp,..\assets\icons\wizard-small-69.bmp,..\assets\icons\wizard-small-83.bmp,..\assets\icons\wizard-small-110.bmp,..\assets\icons\wizard-small-138.bmp
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
 Compression=lzma2/max

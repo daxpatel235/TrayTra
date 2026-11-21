@@ -28,7 +28,8 @@ used by the installer to download the speech model.
 - After saving: notification (click to open), optional open file and copy to clipboard.
 
 ### App
-- Tray icon with status (grey idle, red mic, blue device, purple both, orange transcribing) and menu.
+- TrayTra logo (two interlocked T's in blue) for the app, tray, Settings window and installer.
+- Tray icon with status (logo when idle; red mic, blue device, purple both, orange transcribing) and menu.
 - Settings window (Light / Dark / follow Windows), start with Windows.
 - Installer: downloads and verifies the English model, optional autostart and desktop shortcut;
   the uninstaller asks whether to keep the models and settings.

@@ -136,7 +136,7 @@ Roman and Devanagari are best-effort post-processing. Propose the transliteratio
 
 ## 6. Tray
 
-Icon states (provide light- and dark-taskbar variants): **grey** idle, **red** mic, **blue** device, **purple** both, **orange** transcribing.
+Icon states (provide light- and dark-taskbar variants): **logo** idle (the TrayTra logo: two interlocked T's in mid blue on a white tile), **red** mic, **blue** device, **purple** both, **orange** transcribing.
 
 Menu:
 ```
