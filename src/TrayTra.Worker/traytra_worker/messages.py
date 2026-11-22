@@ -4,8 +4,11 @@ Wire format: one UTF-8 JSON object per line, discriminated by ``"type"``, which 
 property (System.Text.Json requires that for polymorphic reads). Property names are PascalCase and
 enums are strings, exactly as the C# side writes them.
 
-    tray -> worker : start-job, exit
-    worker -> tray : hello, progress, job-done, job-failed, idle
+    tray -> worker : start-job, finish-job, cancel-job, exit
+    worker -> tray : hello, progress, job-done, job-failed, job-cancelled, idle
+
+Live jobs ("transcribe while recording"): start-job arrives with Live=true when the recording starts;
+finish-job says the recording stopped (files complete), cancel-job that it was discarded.
 
 Idle protocol: after the idle timeout the worker sends ``idle`` and keeps waiting; the tray replies
 ``exit`` (nothing queued) or ``start-job``. The worker never exits on its own while connected.
@@ -23,12 +26,14 @@ from typing import Any
 class ModelSpec:
     id: str
     display_name: str
-    kind: str  # "NemoTransducer" | "Whisper"
+    kind: str  # "NemoTransducer" | "NemoCtc" | "Whisper"
     encoder: str
     decoder: str
     joiner: str
     tokens: str
     license: str
+    model: str = ""  # single-file models (NeMo CTC)
+    whisper_language: str = ""  # Whisper decoding language ("en", "hi"…); "" = detect it
 
     @staticmethod
     def from_wire(d: dict[str, Any]) -> ModelSpec:
@@ -36,11 +41,13 @@ class ModelSpec:
             id=d["Id"],
             display_name=d.get("DisplayName", d["Id"]),
             kind=d["Kind"],
-            encoder=d.get("Encoder", ""),
-            decoder=d.get("Decoder", ""),
+            encoder=d.get("Encoder", "") or "",
+            decoder=d.get("Decoder", "") or "",
             joiner=d.get("Joiner", "") or "",
-            tokens=d.get("Tokens", ""),
+            tokens=d.get("Tokens", "") or "",
             license=d.get("License", ""),
+            model=d.get("Model", "") or "",
+            whisper_language=d.get("WhisperLanguage", "") or "",
         )
 
 
@@ -73,6 +80,7 @@ class TranscriptionJob:
     output: OutputSpec
     vad_threshold: float = 0.5
     num_threads: int = 4
+    live: bool = False  # the recording is still running; follow the files until finish-job
 
     @staticmethod
     def from_wire(d: dict[str, Any]) -> TranscriptionJob:
@@ -88,6 +96,7 @@ class TranscriptionJob:
             vad_model_path=d["VadModelPath"],
             vad_threshold=float(d.get("VadThreshold", 0.5)),
             num_threads=int(d.get("NumThreads", 4)),
+            live=bool(d.get("Live", False)),
             output=OutputSpec(
                 folder=out["Folder"],
                 file_name_pattern=out["FileNamePattern"],
@@ -125,6 +134,16 @@ class StartJob:
 
 
 @dataclass(frozen=True)
+class FinishJob:
+    job_id: str
+
+
+@dataclass(frozen=True)
+class CancelJob:
+    job_id: str
+
+
+@dataclass(frozen=True)
 class Exit:
     pass
 
@@ -135,12 +154,18 @@ class Unknown:
     raw: dict[str, Any] = field(default_factory=dict)
 
 
-def parse(line: str) -> StartJob | Exit | Unknown:
+def parse(line: str) -> StartJob | FinishJob | CancelJob | Exit | Unknown:
     """Parses one line received from the tray."""
     d = json.loads(line)
+    if not isinstance(d, dict):
+        raise ValueError(f"expected a JSON object, got {type(d).__name__}")
     kind = d.get("type")
     if kind == "start-job":
         return StartJob(TranscriptionJob.from_wire(d["Job"]))
+    if kind == "finish-job":
+        return FinishJob(d["JobId"])
+    if kind == "cancel-job":
+        return CancelJob(d["JobId"])
     if kind == "exit":
         return Exit()
     return Unknown(str(kind), d)
@@ -165,6 +190,10 @@ def job_done(job_id: str, result: TranscriptionResult) -> bytes:
 
 def job_failed(job_id: str, error: str) -> bytes:
     return _line("job-failed", JobId=job_id, Error=error)
+
+
+def job_cancelled(job_id: str) -> bytes:
+    return _line("job-cancelled", JobId=job_id)
 
 
 def idle() -> bytes:

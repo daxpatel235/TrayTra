@@ -2,6 +2,157 @@
 
 All notable changes to TrayTra. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-11-22
+
+Three new languages (Hindi, Hinglish, Auto-detect), a model manager, 1.3-1.6x faster
+transcription, and a fix for quiet speech that cut English word errors from 26% to 5%.
+Still fully offline: models are downloaded once, then nothing you say or play leaves the PC.
+
+### Highlights
+
+| | Before | Now |
+|---|---|---|
+| Languages | English | English, Hindi, Hinglish, Auto-detect |
+| English, 10 min of speech: word error rate | 25.8% | **5.2%** |
+| English, words recovered (of 1,250 spoken) | 977 | **1,248** |
+| Hindi, 5 min through the full pipeline | 25.7 s | **16.0 s** (1.61x) |
+| English, 5 min through the full pipeline | 22.5 s | **17.2 s** (1.31x) |
+| Hinglish / Auto-detect decoding vs sherpa-onnx defaults | (new) | **1.4-1.56x** faster |
+| CPU priority while transcribing | normal | below normal |
+
+All numbers were measured on an AMD Ryzen 5 5600H (6 cores / 12 threads, 16 GB) using Google
+FLEURS test recordings and TrayTra's own worker pipeline: Silero VAD, then the decoders, then the
+transcript writer. "Before" is the same code with each change turned off. The scripts are in
+`tools/eval/`.
+
+### New models
+
+Choose one in the tray menu → **Models** or during setup. They are managed in *Settings* → *Models*.
+
+| Menu name | Model | Output | Format | Download |
+|---|---|---|---|---|
+| Parakeet (English) | NVIDIA Parakeet TDT 0.6B v2 | English, punctuated | sherpa-onnx transducer, int8 | 630 MB |
+| IndicConformer (Hindi) | AI4Bharat IndicConformer | Hindi, Devanagari | sherpa-onnx CTC, int8 | 130 MB |
+| Apex (Hinglish) | Oriserve Whisper-Hindi2Hinglish-Apex | Hindi / Hinglish, Roman script | sherpa-onnx Whisper, int8 | 990 MB |
+| Auto-detect | OpenAI Whisper large-v3-turbo | Detected language | sherpa-onnx Whisper, int8 | 990 MB |
+
+- **IndicConformer (Hindi):** AI4Bharat publishes one 22-language "multisoftmax" checkpoint, which
+  sherpa-onnx cannot load as-is. We cut out the Hindi output head (256 tokens plus blank), rebuilt it
+  as a single-language NeMo CTC model, exported it to ONNX and quantized it to int8: 482 MB became
+  138 MB. Clean FLEURS Hindi, per sentence: 11.7% WER.
+- **Apex (Hinglish):** converted from the Hugging Face weights to the OpenAI Whisper layout, then
+  exported with sherpa-onnx's Whisper exporter (turbo) and quantized to int8 (encoder 675 MB,
+  decoder 361 MB). The model answers "nan" for audio it can't make out (its training data stored
+  empty transcripts as NaN), so TrayTra drops those segments.
+- Hosted on Hugging Face under
+  [daxpatel235](https://huggingface.co/daxpatel235), with model cards and licenses: Hindi, Hinglish
+  and a pinned copy of Silero VAD. Every file in the catalog (`src/TrayTra.Core/Models/models.json`)
+  is pinned to a commit hash and checked by SHA-256, so a later push can never change what users
+  download. The conversion and upload scripts are in `tools/convert/`.
+
+### Accuracy: 10 minutes of real speech per model
+
+The FLEURS test recordings were joined into one roughly 10-minute recording per language, with
+0.6-1.4 s pauses between sentences, and run through the full pipeline with 6 threads.
+
+| Model | Speech | WER before | WER now | Words out / reference | Time | Speed |
+|---|---|---|---|---|---|---|
+| Parakeet (English) | English | 25.8% | **5.2%** | 1,248 / 1,250 | 28 s | 21x real time |
+| IndicConformer (Hindi) | Hindi | 14.5% | **12.9%** | 1,233 / 1,227 | 25 s | 24x |
+| Auto-detect | English | 30.2% | **6.3%** | 1,249 / 1,250 | 181 s | 3.3x |
+| Apex (Hinglish) | Hindi | n/a | n/a | 1,214 words (Roman script, no reference) | 218 s | 2.8x |
+| Auto-detect | Hindi | 86.7% | 87.4% | 430 / 1,227 | 272 s | 2.2x |
+
+**Quiet-speech fix:**
+- **The bug:** Silero VAD missed speech recorded at very low level (peak below about -40 dBFS, e.g.
+  a quiet laptop microphone or someone far away). Such sentences were never sent to the model, so
+  their words silently disappeared: about 30% of the English test audio was lost this way.
+- **The fix:** the VAD now hears a level-normalised copy of the audio: up to +30 dB of gain, an
+  instant attack and a 1 s release, and never attenuated. The recognizer still gets the original
+  audio.
+- **Result:** speech reaching the model rose from 70.6% to 88.4% of the English recording (the rest is
+  leading and trailing silence), with no extra false detections.
+
+**Known limitation:** Auto-detect (Whisper) gets stuck in repetition loops on Hindi speech
+("पर पर पर …"). Use IndicConformer (Hindi) or Apex (Hinglish) for Hindi.
+
+### Speed and efficiency
+
+- **Threads per PC:** TrayTra counts the CPU's *performance* cores and uses them, clamped to 1-8:
+  - Windows: `GetLogicalProcessorInformationEx`, keeping only the highest EfficiencyClass, so Intel
+    E-cores are skipped.
+  - Otherwise: logical processors ÷ 2.
+  - Measured: more than 6-8 threads made decoding slower (12 threads was worse than 6), so physical
+    performance cores are the right budget. *Settings* → *Transcription* → *CPU threads* overrides
+    it (0 = automatic).
+- **Parallel decoders (English, Hindi):** two decoders share one loaded model and each gets half the
+  thread budget, decoding consecutive speech segments at the same time.
+  - Whole pipeline: Hindi 1.61x, English 1.31x faster.
+  - No extra model in memory.
+  - Batching segments with `decode_streams` was tested instead: it was slower and changed the text,
+    so it isn't used.
+  - Whisper models gain nothing from this, so they keep one decoder.
+- **Whisper tail padding (Hinglish, Auto-detect):** sherpa-onnx pads every segment with 10 s of
+  silence (1000 frames) before encoding. TrayTra uses 3 s (300 frames):
+  - Speed: real-time factor 0.467 → 0.299 for Hinglish (1.56x) and about 0.49 → 0.33 for Auto-detect
+    (1.4-1.5x).
+  - Accuracy unchanged: Auto-detect English, mean over 4 recordings, WER 14.31% → 14.48%, CER
+    11.11% → 11.05%.
+  - Rejected, because they skipped whole sentences:
+    - packing segments into about 28 s windows (WER 20.65% → 26.45%);
+    - appending real silent audio instead of feature padding (WER 9.55% → 23.0%).
+- **Repetition-loop filter:** a phrase of 1-8 words repeated 3 or more times in a row is kept once,
+  so "or in extreme cases or in extreme cases …" becomes "or in extreme cases". Real doubles such as
+  "that that" are kept. Word boundaries are whitespace-based, because Devanagari vowel signs are not
+  `\w` in Python.
+- **Low priority:** the worker runs at BELOW_NORMAL priority on Windows (`nice 10` elsewhere), so
+  the PC stays responsive during long transcriptions.
+- **Long segments:** VAD groups longer than 20 s are cut at the quietest 25 ms before the limit, so
+  Whisper (30 s window) never drops audio.
+
+### Downloads and setup
+
+- **Setup:** asks which languages to download. The list is generated from the model catalog, so
+  setup and *Settings* → *Models* always offer the same files. On upgrade, installed languages are
+  pre-selected, and model files are copied, not moved.
+- **Downloader:**
+  - resumes with HTTP Range;
+  - gives up on a stall after 60 s without data, and on a connection after 30 s;
+  - restarts cleanly on HTTP 416 or a mismatched `Content-Range`;
+  - keeps partial files after a dropped connection;
+  - verifies SHA-256 before installing.
+- **Model manager:** download, cancel and remove models while the app runs. Removing a model that is
+  still downloading stops the download first.
+
+### Reliability (from a full code review)
+
+- **Recording:**
+  - Disk-full and write errors stop the recording with a clear message instead of losing audio
+    silently.
+  - Track files always close properly, even on errors.
+  - Discarding during a failed resume works.
+- **Live transcription:** waits up to 15 s for the WAV header of a recording that just started,
+  instead of failing.
+- **Transcripts:** never overwrite an existing file, and leave no partial file on errors.
+- **Settings:**
+  - Edits from the tray while the Settings window is open are kept (Save writes only what was
+    changed in the window).
+  - A locked or damaged `settings.json` no longer stops TrayTra from starting: it falls back to
+    defaults and says why.
+  - Unknown enum values are reset.
+- **Worker pipe:** malformed messages and invalid UTF-8 are logged and skipped instead of stopping the
+  worker. A cancel during the final decode is honoured.
+- **Quit:** each cleanup step runs on its own, so one failure can't block exit.
+- **Recovery:** one broken unfinished recording no longer stops the others from being recovered.
+
+### Tests
+
+- **C#:** 158 tests: catalog, downloader (stall, resume, Range errors), settings merge, CPU detection,
+  installer sync.
+- **Python:** 122 tests: parallel decoding, loop filter, quiet-speech gain, long-segment splitting,
+  live-job header wait, pipe robustness.
+- **Accuracy and speed:** benchmarks in `tools/eval/`.
+
 ## [0.1.0] - 2026-11-21
 
 First release, for Windows 10 and 11 on x64 and Windows 11 on ARM, with a separate setup

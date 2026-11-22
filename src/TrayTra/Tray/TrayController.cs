@@ -35,6 +35,7 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
     private readonly HotkeyManager _hotkeys;
     private readonly RecordingController _recording;
     private readonly JobQueue _jobs;
+    private readonly ModelManager _models;
     private readonly Dictionary<RecordingMode, RecordingTrigger> _triggers = new();
     private readonly DispatcherTimer _settingsReloadDebounce;
     private readonly FileSystemWatcher? _settingsWatcher;
@@ -53,6 +54,8 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
 
     // Session folders of jobs queued or running in this session (not "unfinished").
     private readonly HashSet<string> _queuedDirs = new(StringComparer.OrdinalIgnoreCase);
+    // Jobs transcribing a recording that is still going on ("transcribe while recording").
+    private readonly HashSet<string> _liveJobs = new();
 
     public TrayController(AppPaths paths, SettingsStore store, AppSettings settings, Dispatcher ui)
     {
@@ -74,12 +77,20 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
         _jobs.Progress += (_, _, _) => RefreshStatus();
         _jobs.Completed += OnJobCompleted;
         _jobs.Failed += OnJobFailed;
+        _jobs.Cancelled += OnJobCancelled;
 
-        _recording = new RecordingController(ui, paths, () => _settings);
+        string version = typeof(TrayController).Assembly.GetName().Version?.ToString(3) ?? "0";
+        _models = new ModelManager(new ModelStore(paths.ModelsRoot, ModelCatalog.BuiltIn),
+            new ModelDownloader(ModelDownloader.CreateHttpClient(version)));
+        _models.DownloadFinished += (m, error) => _ui.BeginInvoke(() => OnModelDownloadFinished(m, error));
+
+        _recording = new RecordingController(ui, paths, _models.Store, () => _settings);
         _recording.StateChanged += RefreshVisuals;
         _recording.Tick += RefreshStatus;
-        _recording.Notice += (t, m) => _notifier.Show(t, m);
-        _recording.RecordingFinished += EnqueueJob;
+        _recording.Notice += (kind, title, text) => Notify(kind, title, text);
+        _recording.RecordingStarted += OnRecordingStarted;
+        _recording.RecordingFinished += OnRecordingFinished;
+        _recording.RecordingDiscarded += OnRecordingDiscarded;
 
         _hotkeys = new HotkeyManager(ui);
         _hotkeys.ActionChanged += OnHotkey;
@@ -138,7 +149,7 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
 
         _micList = Item("Microphone", "", null);
         _captureFrom = Item("Capture From", "", null);
-        _language = Item("Language", "", null);
+        _language = Item("Models", "", null);
         _quick = Item("Quick Toggles", "", null);
         foreach (var i in new[] { _micList, _captureFrom, _language, _quick })
             _menu.Items.Add(i);
@@ -159,6 +170,7 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
         updates.IsEnabled = false;
         _menu.Items.Add(updates);
         _menu.Items.Add(Item("About", "", () => OpenSettings("About")));
+        _menu.Items.Add(Item("Uninstall TrayTra…", "\uE74D", StartUninstall));
         _menu.Items.Add(Item("Quit", "", () => _ = QuitAsync()));
 
         _icon = new TaskbarIcon
@@ -238,14 +250,31 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
         // Unfinished recordings (crash, quit while recording, failed transcription).
         RefreshUnfinishedMenu();
 
-        // Languages: only English has a model in Phase 1.
+        // Models, one per language: "Parakeet (English)" … and plain "Auto-detect". Usable when installed;
+        // otherwise the item leads to Settings → Models.
         _language.Items.Clear();
         foreach (var lang in new[] { TranscriptLanguage.Auto, TranscriptLanguage.English, TranscriptLanguage.Hindi, TranscriptLanguage.Hinglish })
         {
-            bool available = lang == TranscriptLanguage.English;
-            var item = AddCheck(_language, available ? lang.ToString() : $"{lang}  (Phase 4)",
-                _settings.Transcription.Language == lang, () => { _settings.Transcription.Language = lang; SaveSettings(); });
-            item.IsEnabled = available;
+            var installed = _models.Store.InstalledFor(lang);
+            var listed = installed ?? _models.Store.Catalog.ForLanguage(lang).FirstOrDefault();
+            string name = LanguageNames.ModelChoice(lang, listed);
+            if (installed is not null)
+            {
+                AddCheck(_language, name, _settings.Transcription.Language == lang, () =>
+                {
+                    _settings.Transcription.Language = lang;
+                    SaveSettings();
+                    RefreshStatus();
+                });
+            }
+            else if (_models.Store.Catalog.ForLanguage(lang).Any(m => m.IsAvailable))
+            {
+                _language.Items.Add(Item($"{name}  ·  download…", "", () => OpenSettings("Models")));
+            }
+            else
+            {
+                _language.Items.Add(Disabled($"{name}  ·  coming soon"));
+            }
         }
 
         // Quick toggles.
@@ -335,7 +364,9 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
             text = _recording.IsPaused
                 ? $"❚❚ Paused {what} · {FormatElapsed(_recording.Elapsed)}"
                 : $"● Recording {what} · {FormatElapsed(_recording.Elapsed)}";
-            if (_jobs.IsBusy)
+            if (_jobs.IsLiveInProgress)
+                text += " · transcribing live";
+            else if (_jobs.IsBusy)
                 text += $" · transcribing {_jobs.CurrentProgress:P0}";
         }
         else if (_jobs.IsBusy)
@@ -346,7 +377,10 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
         }
         else
         {
-            text = $"● Idle · {BuiltInModels.ParakeetV2English.DisplayName} · CPU";
+            var lang = _settings.Transcription.Language;
+            text = _models.Store.InstalledFor(lang) is { } model
+                ? $"● Idle · {LanguageNames.ModelChoice(lang, model)} · CPU"
+                : $"● Idle · no {LanguageNames.Describe(lang)} model installed";
         }
         if (_hotkeys.Paused)
             text += " · shortcuts paused";
@@ -408,7 +442,7 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
         switch (decision)
         {
             case TriggerAction.Start:
-                TryStart(mode);
+                TryStart(mode, fromShortcut: true);
                 break;
             case TriggerAction.Stop:
                 _recording.Stop();
@@ -416,9 +450,11 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
             case TriggerAction.Discard:
                 Log.Information("Push-to-talk press shorter than {Min}s ignored", trigger.MinHold.TotalSeconds);
                 _recording.Discard();
+                Notify(NotificationKind.RecordingDiscarded, "Too short, nothing recorded",
+                    $"Hold {_hotkeys.GestureText(ActionFor(mode))} for at least {trigger.MinHold.TotalSeconds:0.#} s while you speak.");
                 break;
             case TriggerAction.Busy:
-                _notifier.Show("Already recording", $"Stop the {_recording.ActiveMode} recording first.");
+                Notify(NotificationKind.Always, "Already recording", $"Stop the {_recording.ActiveMode} recording first.");
                 break;
         }
     }
@@ -428,22 +464,23 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
         if (_recording.ActiveMode == mode)
             _recording.Stop();
         else if (_recording.IsRecording)
-            _notifier.Show("Already recording", $"Stop the {_recording.ActiveMode} recording first.");
+            Notify(NotificationKind.Always, "Already recording", $"Stop the {_recording.ActiveMode} recording first.");
         else
-            TryStart(mode);
+            TryStart(mode, fromShortcut: false);
     }
 
-    private async void TryStart(RecordingMode mode)
+    private async void TryStart(RecordingMode mode, bool fromShortcut)
     {
         // async void is deliberate: this is a fire-and-forget UI action and every exception is handled here.
         try
         {
             await _recording.StartAsync(mode);
+            NotifyRecordingStarted(mode, fromShortcut);
         }
         catch (Exception ex)
         {
             Log.Warning(ex, "Could not start {Mode} recording", mode);
-            _notifier.Show("Couldn't start recording", ex.Message);
+            Notify(NotificationKind.Always, "Couldn't start recording", ex.Message);
             foreach (var t in _triggers.Values)
                 t.Reset();
         }
@@ -457,11 +494,20 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
         try
         {
             await _recording.TogglePauseAsync();
+            if (!_recording.IsRecording)
+                return;
+            string keys = _hotkeys.GestureText(HotkeyAction.PauseResume);
+            string again = keys.Length > 0 ? $"Press {keys} again" : "Use the tray menu";
+            if (_recording.IsPaused)
+                Notify(NotificationKind.RecordingPaused, "Recording paused",
+                    $"The microphone and output are released. {again} to resume.");
+            else
+                Notify(NotificationKind.RecordingPaused, "Recording resumed", $"{again} to pause.");
         }
         catch (Exception ex)
         {
             Log.Warning(ex, "Pause/resume failed");
-            _notifier.Show("Couldn't pause or resume", ex.Message);
+            Notify(NotificationKind.Always, "Couldn't pause or resume", ex.Message);
         }
     }
 
@@ -470,7 +516,7 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
         if (!_recording.IsRecording)
             return;
         _recording.Discard();
-        _notifier.Show("Recording discarded", "Nothing was saved.");
+        Notify(NotificationKind.RecordingDiscarded, "Recording discarded", "Nothing was saved.");
     }
 
     private void SetShortcutsPaused(bool paused)
@@ -481,7 +527,7 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
         _settings.Shortcuts.AllPaused = paused;
         SaveSettings();
         RefreshVisuals();
-        _notifier.Show(paused ? "Shortcuts paused" : "Shortcuts active",
+        Notify(NotificationKind.ShortcutsPaused, paused ? "Shortcuts paused" : "Shortcuts active",
             paused ? $"Press {_hotkeys.GestureText(HotkeyAction.PauseAllShortcuts)} or use the tray menu to turn them back on." : "TrayTra's shortcuts work again.");
     }
 
@@ -499,6 +545,122 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
 
     // ───────────────────────────── Jobs ─────────────────────────────
 
+    private void OnRecordingStarted(TranscriptionJob liveJob)
+    {
+        // The worker starts now and loads the model while you talk; it transcribes as audio arrives.
+        _liveJobs.Add(liveJob.JobId);
+        EnqueueJob(liveJob);
+    }
+
+    private void OnRecordingFinished(TranscriptionJob job)
+    {
+        bool live = _liveJobs.Remove(job.JobId) && _jobs.Contains(job.JobId);
+        if (live)
+            _jobs.Finish(job); // only the last few seconds are left to transcribe
+        else
+            EnqueueJob(job);
+        NotifyRecordingStopped(live);
+    }
+
+    // ───────────────────────────── Models ─────────────────────────────
+
+    private void OnModelDownloadFinished(CatalogModel model, string? error)
+    {
+        if (error is not null)
+        {
+            Notify(NotificationKind.Always, $"{model.DisplayName} wasn't downloaded", error);
+            return;
+        }
+        string choices = string.Join(", ", model.Languages.Select(l => LanguageNames.ModelChoice(l, model)));
+        Notify(NotificationKind.Always, $"{model.DisplayName} is ready",
+            choices.Length > 0 ? $"Choose {choices} in the tray menu → Models." : "Installed.");
+        RefreshStatus();
+    }
+
+    ModelManager Settings.ISettingsHost.Models => _models;
+
+    // ───────────────────────────── Notifications ─────────────────────────────
+
+    /// <summary>Tag shared by the recording status toasts, so each replaces the previous one.</summary>
+    private const string RecordingToastTag = "recording";
+
+    /// <summary>
+    /// Shows a notification when its kind is switched on (Settings → Notifications). Recording status
+    /// toasts replace each other and leave Action Center after a few minutes. While recording, every
+    /// toast is silent so its sound doesn't end up in the recording.
+    /// </summary>
+    private void Notify(NotificationKind kind, string title, string text, string? openPathOnClick = null)
+    {
+        if (!_settings.Notifications.IsEnabled(kind))
+            return;
+        bool status = kind is NotificationKind.RecordingStarted or NotificationKind.RecordingPaused
+            or NotificationKind.RecordingStopped or NotificationKind.RecordingDiscarded or NotificationKind.NothingSaved;
+        _notifier.Show(title, text, openPathOnClick, new ToastOptions(
+            Tag: status ? RecordingToastTag : null,
+            Silent: status || _recording.IsRecording,
+            ExpiresAfter: status ? TimeSpan.FromMinutes(5) : null));
+    }
+
+    private static HotkeyAction ActionFor(RecordingMode mode) => mode switch
+    {
+        RecordingMode.Device => HotkeyAction.Device,
+        RecordingMode.Both => HotkeyAction.Both,
+        _ => HotkeyAction.Mic,
+    };
+
+    private void NotifyRecordingStarted(RecordingMode mode, bool fromShortcut)
+    {
+        if (_recording.ActiveMode != mode)
+            return; // already stopped again (a very short push-to-talk press)
+        string title = mode switch
+        {
+            RecordingMode.Device => "Recording the PC's sound",
+            RecordingMode.Both => "Recording mic + PC sound",
+            _ => "Recording the microphone",
+        };
+        var sc = _settings.Shortcuts;
+        var behavior = mode switch { RecordingMode.Device => sc.DeviceBehavior, RecordingMode.Both => sc.BothBehavior, _ => sc.MicBehavior };
+        string keys = _hotkeys.GestureText(ActionFor(mode));
+        string how = !fromShortcut || keys.Length == 0 ? "Stop it from the tray menu."
+            : behavior switch
+            {
+                TriggerBehavior.PushToTalk => $"Release {keys} to stop.",
+                TriggerBehavior.Smart => $"Release {keys} to stop, or press it again if you tapped it.",
+                _ => $"Press {keys} again to stop.",
+            };
+        Notify(NotificationKind.RecordingStarted, title, how);
+    }
+
+    private void NotifyRecordingStopped(bool live)
+    {
+        var (reason, length) = _recording.LastStop;
+        if (reason == StopReason.DeviceLost)
+            return; // already reported as a problem
+        var audio = _settings.Audio;
+        (string title, string why) = reason switch
+        {
+            StopReason.Silence => ("Recording stopped after silence", $"No sound for {audio.AutoStopSilenceMinutes} min. "),
+            StopReason.MaxLength => ("Recording stopped at the maximum length", $"{audio.MaxLengthMinutes} min reached. "),
+            _ => ("Recording stopped", ""),
+        };
+        string next = live ? "The transcript will be ready in a moment." : "Transcribing…";
+        Notify(NotificationKind.RecordingStopped, title, $"{why}{FormatElapsed(length)} recorded. {next}");
+    }
+
+    private void OnRecordingDiscarded(string jobId, string dir)
+    {
+        if (_liveJobs.Remove(jobId) && _jobs.Contains(jobId))
+            _jobs.Cancel(jobId); // the folder is deleted once the worker has let go of the files
+        else
+            RecordingController.TryDelete(dir);
+    }
+
+    private void OnJobCancelled(TranscriptionJob job)
+    {
+        _queuedDirs.Remove(Path.GetFullPath(SessionDirOf(job)));
+        RecordingController.TryDelete(SessionDirOf(job));
+    }
+
     private void EnqueueJob(TranscriptionJob job)
     {
         _queuedDirs.Add(Path.GetFullPath(SessionDirOf(job)));
@@ -513,8 +675,7 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
 
         if (result.OutputPath is null)
         {
-            if (o.NotifyOnSave)
-                _notifier.Show("No speech detected", "Nothing was saved.");
+            Notify(NotificationKind.NothingSaved, "No speech detected", "Nothing was saved.");
             return;
         }
 
@@ -523,8 +684,11 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
 
         if (o.CopyToClipboard)
             CopyToClipboard(result.OutputPath);
-        if (o.NotifyOnSave)
-            _notifier.Show("Transcript saved", result.Preview, openPathOnClick: result.OutputPath);
+        // The saved toast stays in Action Center; it replaces "Recording stopped" unless a new
+        // recording's status toast is showing.
+        if (!_recording.IsRecording)
+            _notifier.Remove(RecordingToastTag);
+        Notify(NotificationKind.TranscriptSaved, "Transcript saved", result.Preview, openPathOnClick: result.OutputPath);
         if (o.OpenFileAfterSave)
             Shell.Open(result.OutputPath);
     }
@@ -533,7 +697,13 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
     {
         _queuedDirs.Remove(Path.GetFullPath(SessionDirOf(job)));
         Log.Error("Job {JobId} failed: {Error}", job.JobId, error);
-        _notifier.Show("Transcription failed",
+        if (_liveJobs.Remove(job.JobId))
+        {
+            // Live transcription failed while still recording: the recording carries on and is
+            // queued again normally when it stops.
+            return;
+        }
+        Notify(NotificationKind.Always, "Transcription failed",
             $"{error}\nThe audio was kept. Retry from the tray menu: Unfinished Recordings.");
     }
 
@@ -575,16 +745,29 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
     private void RecoverUnfinished()
     {
         int queued = 0;
+        string? problem = null;
         foreach (var r in FindUnfinished())
         {
-            if (_recording.Recover(r) is { } job)
+            // One recording that can't be queued (e.g. its language's model was removed) must not
+            // stop the others; it stays in Unfinished Recordings.
+            try
             {
-                EnqueueJob(job);
-                queued++;
+                if (_recording.Recover(r) is { } job)
+                {
+                    EnqueueJob(job);
+                    queued++;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "Could not queue unfinished recording {Dir}", r.Dir);
+                problem ??= ex.Message;
             }
         }
         if (queued > 0)
-            _notifier.Show("Transcribing recovered audio", $"{queued} recording(s) queued.");
+            Notify(NotificationKind.Always, "Transcribing recovered audio", $"{queued} recording(s) queued.");
+        if (problem is not null)
+            Notify(NotificationKind.Always, "Some recordings weren't queued", problem);
     }
 
     private void DeleteUnfinished()
@@ -629,7 +812,7 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
         if (_state.RecentTranscripts.FirstOrDefault() is { } last)
             Shell.Open(last);
         else
-            _notifier.Show("No transcripts yet", "Record something first.");
+            Notify(NotificationKind.Always, "No transcripts yet", "Record something first.");
     }
 
     // ───────────────────────────── Settings ─────────────────────────────
@@ -679,6 +862,8 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
 
     string? Settings.ISettingsHost.ActiveRecordingDir => _recording.ActiveSessionDir;
 
+    IReadOnlyList<string> Settings.ISettingsHost.UnfinishedRecordingDirs() => FindUnfinished().Select(r => r.Dir).ToList();
+
     /// <summary>Pushes settings into hotkeys, triggers, theme and tray behaviour. Returns shortcut problems.</summary>
     private IReadOnlyList<string> ApplySettings(bool showProblems)
     {
@@ -690,7 +875,7 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
 
         var problems = _hotkeys.Apply(sc, sc.AllPaused);
         if (showProblems && problems.Count > 0)
-            _notifier.Show("Shortcut problem", string.Join("\n", problems));
+            Notify(NotificationKind.Always, "Shortcut problem", string.Join("\n", problems));
 
         App.ApplyTheme(_settings.General.Theme);
         Serilog.Events.LogEventLevel level = Core.Logging.LogSetup.Parse(_settings.Advanced.LogLevel);
@@ -714,7 +899,7 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
         catch (Exception ex)
         {
             Log.Error(ex, "Could not save settings");
-            _notifier.Show("Couldn't save settings", ex.Message);
+            Notify(NotificationKind.Always, "Couldn't save settings", ex.Message);
         }
     }
 
@@ -736,13 +921,13 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
         var loaded = _store.Load();
         if (_store.LastLoadError is { } err)
         {
-            _notifier.Show("settings.json has an error", $"{err}\nKeeping the previous settings.");
+            Notify(NotificationKind.Always, "settings.json has an error", $"{err}\nKeeping the previous settings.");
             return;
         }
         _settings = loaded;
         Log.Information("Settings reloaded from disk");
         ApplySettings(showProblems: true);
-        _notifier.Show("Settings applied", "Changes from settings.json are now active.");
+        Notify(NotificationKind.Always, "Settings applied", "Changes from settings.json are now active.");
     }
 
     private void TrySaveState()
@@ -756,16 +941,32 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
     private void RunStartupChecks()
     {
         if (_store.LastLoadError is { } err)
-            _notifier.Show("settings.json was invalid", $"Defaults are in use. Your file was saved as settings.json.bad.\n{err}");
-
-        bool modelOk = BuiltInModels.IsInstalled(_paths.ModelsRoot, BuiltInModels.ParakeetV2English)
-                       && File.Exists(BuiltInModels.VadPath(_paths.ModelsRoot));
-        if (!modelOk)
         {
-            // Phase 4 turns this into "No model found. Download now?" with the in-app model manager.
-            _notifier.Show("No speech model found", "Run tools\\get-models.ps1 to install the English model, then try again.");
+            if (err.StartsWith("settings.json couldn't be read", StringComparison.Ordinal))
+                Notify(NotificationKind.Always, "Settings couldn't be read", $"Defaults are in use for now; your file was left as it is.\n{err}");
+            else
+                Notify(NotificationKind.Always, "settings.json was invalid", $"Defaults are in use. Your file was saved as settings.json.bad.\n{err}");
         }
-        else if (_settings.General.StartupNotification)
+
+        // The chosen language has no model (say only Hindi was picked in setup): use one that has.
+        var language = _models.Store.UsableLanguage(_settings.Transcription.Language);
+        if (language != _settings.Transcription.Language)
+        {
+            Log.Information("No {From} model installed; switching to {To}", _settings.Transcription.Language, language);
+            _settings.Transcription.Language = language;
+            SaveSettings();
+        }
+        if (!_models.Store.IsVadInstalled)
+        {
+            Notify(NotificationKind.Always, "Voice detection model missing",
+                "Every language needs it. Download it in Settings → Models.");
+        }
+        else if (_models.Store.InstalledFor(language) is null)
+        {
+            Notify(NotificationKind.Always, $"No {LanguageNames.Describe(language)} speech model",
+                "Download one in Settings → Models (or choose another language in the tray menu).");
+        }
+        else
         {
             string how = _settings.Shortcuts.MicBehavior switch
             {
@@ -773,7 +974,7 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
                 TriggerBehavior.Smart => $"Hold {_hotkeys.GestureText(HotkeyAction.Mic)} to talk, or tap it to start/stop.",
                 _ => $"Press {_hotkeys.GestureText(HotkeyAction.Mic)} to start and stop.",
             };
-            _notifier.Show("TrayTra is running", how);
+            Notify(NotificationKind.AppStarted, "TrayTra started", how);
         }
 
         // Unfinished recordings from a crash, a quit mid-recording or a failed transcription (SPEC §3):
@@ -799,7 +1000,20 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
     }
 
     public void ShowAlreadyRunning() => _ui.BeginInvoke(() =>
-        _notifier.Show("TrayTra is already running", "Find it in the system tray (you may need to click ^ to see it)."));
+        Notify(NotificationKind.Always, "TrayTra is already running", "Find it in the system tray (you may need to click ^ to see it)."));
+
+    /// <summary>Another process asked TrayTra to quit (<c>TrayTra.exe --quit</c>, e.g. the uninstaller).</summary>
+    public void RequestQuit() => _ui.BeginInvoke(() => _ = QuitAsync());
+
+    /// <summary>
+    /// Starts Windows' uninstaller for TrayTra. TrayTra keeps running until the user confirms there;
+    /// the uninstaller then asks it to quit (TrayTra.exe --quit) before removing the files.
+    /// </summary>
+    private void StartUninstall()
+    {
+        if (!Uninstaller.TryStart(out string? problem) && problem is not null)
+            MessageBox.Show(problem, "TrayTra", MessageBoxButton.OK, MessageBoxImage.Warning);
+    }
 
     private bool _shutDown;
 
@@ -810,13 +1024,29 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
             return;
         _shutDown = true;
         Log.Information("Quit requested");
-        _settingsWindow?.Close();
-        _settingsWatcher?.Dispose();
-        _recording.Dispose(); // saves an in-progress recording for recovery
-        await _jobs.DisposeAsync();
-        _hotkeys.Dispose();
-        _icon.Dispose();
-        Application.Current.Shutdown();
+        try
+        {
+            // Each step on its own: one failing (e.g. disk full while saving the recording) must not
+            // keep the others from running, and Quit must always end the app.
+            Step(() => _settingsWindow?.Close());
+            Step(() => _settingsWatcher?.Dispose());
+            Step(_recording.Dispose); // saves an in-progress recording for recovery
+            Step(_models.Dispose);    // stops downloads; partial files are resumed next time
+            try { await _jobs.DisposeAsync(); }
+            catch (Exception ex) { Log.Error(ex, "Stopping the worker failed during quit"); }
+            Step(_hotkeys.Dispose);
+            Step(_icon.Dispose);
+        }
+        finally
+        {
+            Application.Current.Shutdown();
+        }
+
+        static void Step(Action cleanup)
+        {
+            try { cleanup(); }
+            catch (Exception ex) { Log.Error(ex, "A cleanup step failed during quit"); }
+        }
     }
 
     /// <summary>App is exiting for another reason (Windows logoff/shutdown): fast, synchronous cleanup.</summary>
@@ -827,6 +1057,7 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
         _shutDown = true;
         _settingsWatcher?.Dispose();
         _recording.Dispose();
+        _models.Dispose();
         _jobs.KillWorkerNow();
         _hotkeys.Dispose();
         _icon.Dispose();

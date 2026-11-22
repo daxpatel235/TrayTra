@@ -47,6 +47,14 @@
             <Setter Property="HorizontalAlignment" Value="Left" />
             <Setter Property="ItemContainerStyle" Value="{StaticResource ChoiceItem}" />
         </Style>
+        <!-- Shortcut boxes: one height for every row, text centred vertically. -->
+        <Style TargetType="local:ShortcutBox" BasedOn="{StaticResource {x:Type TextBox}}">
+            <Setter Property="Width" Value="240" />
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
         <Style x:Key="Number" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
             <Setter Property="Width" Value="90" />
             <Setter Property="HorizontalAlignment" Value="Left" />
@@ -71,7 +79,7 @@
             <ListBoxItem Content="Audio" Tag="Audio" />
             <ListBoxItem Content="Transcription" Tag="Transcription" />
             <ListBoxItem Content="Output" Tag="Output" />
-            <ListBoxItem Content="Sounds &amp; Notifications" Tag="Sounds" />
+            <ListBoxItem Content="Notifications &amp; Sounds" Tag="Sounds" />
             <ListBoxItem Content="Models" Tag="Models" />
             <ListBoxItem Content="Advanced" Tag="Advanced" />
             <ListBoxItem Content="About" Tag="About" />
@@ -89,7 +97,6 @@
                         </StackPanel>
                     </Grid>
                     <CheckBox x:Name="AutostartCheck" Content="Start TrayTra when I sign in to Windows" Margin="0,10,0,3" />
-                    <CheckBox Content="Show a notification when TrayTra starts" IsChecked="{Binding General.StartupNotification}" />
 
                     <TextBlock Style="{StaticResource Section}" Text="Tray icon" />
                     <Grid Style="{StaticResource Row}">
@@ -110,38 +117,39 @@
                 <!-- ───────── Shortcuts ───────── -->
                 <StackPanel x:Name="ShortcutsPage" Visibility="Collapsed">
                     <TextBlock Style="{StaticResource PageTitle}" Text="Shortcuts" />
-                    <TextBlock Style="{StaticResource Hint}" Text="Click a box and press the new shortcut. Backspace clears it. Shortcuts are paused while a box is selected." />
+                    <TextBlock Style="{StaticResource Hint}" Text="Click a box, then press the keys together or one after another, e.g. Ctrl, Alt, M. Backspace removes the last key, Delete clears the shortcut, Esc undoes. Shortcuts are paused while a box is selected." />
+                    <TextBlock x:Name="ShortcutHint" Style="{StaticResource Hint}" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" Margin="0,0,0,4" />
 
                     <Grid Style="{StaticResource Row}"><StackPanel Orientation="Horizontal">
                         <TextBlock Style="{StaticResource RowLabel}" Text="Start / stop Mic" />
-                        <local:ShortcutBox x:Name="MicKey" Text="{Binding Shortcuts.Mic, UpdateSourceTrigger=PropertyChanged}" />
+                        <local:ShortcutBox x:Name="MicKey" Gesture="{Binding Shortcuts.Mic}" />
                         <ComboBox x:Name="MicBehaviorCombo" Style="{StaticResource Choice}" MinWidth="150" Margin="8,0,0,0" SelectedValue="{Binding Shortcuts.MicBehavior}" />
                     </StackPanel></Grid>
                     <Grid Style="{StaticResource Row}"><StackPanel Orientation="Horizontal">
                         <TextBlock Style="{StaticResource RowLabel}" Text="Start / stop Device" />
-                        <local:ShortcutBox x:Name="DeviceKey" Text="{Binding Shortcuts.Device, UpdateSourceTrigger=PropertyChanged}" />
+                        <local:ShortcutBox x:Name="DeviceKey" Gesture="{Binding Shortcuts.Device}" />
                         <ComboBox x:Name="DeviceBehaviorCombo" Style="{StaticResource Choice}" MinWidth="150" Margin="8,0,0,0" SelectedValue="{Binding Shortcuts.DeviceBehavior}" />
                     </StackPanel></Grid>
                     <Grid Style="{StaticResource Row}"><StackPanel Orientation="Horizontal">
                         <TextBlock Style="{StaticResource RowLabel}" Text="Start / stop Both" />
-                        <local:ShortcutBox x:Name="BothKey" Text="{Binding Shortcuts.Both, UpdateSourceTrigger=PropertyChanged}" />
+                        <local:ShortcutBox x:Name="BothKey" Gesture="{Binding Shortcuts.Both}" />
                         <ComboBox x:Name="BothBehaviorCombo" Style="{StaticResource Choice}" MinWidth="150" Margin="8,0,0,0" SelectedValue="{Binding Shortcuts.BothBehavior}" />
                     </StackPanel></Grid>
                     <Grid Style="{StaticResource Row}"><StackPanel Orientation="Horizontal">
                         <TextBlock Style="{StaticResource RowLabel}" Text="Pause / resume" />
-                        <local:ShortcutBox x:Name="PauseKey" Text="{Binding Shortcuts.PauseResume, UpdateSourceTrigger=PropertyChanged}" />
+                        <local:ShortcutBox x:Name="PauseKey" Gesture="{Binding Shortcuts.PauseResume}" />
                     </StackPanel></Grid>
                     <Grid Style="{StaticResource Row}"><StackPanel Orientation="Horizontal">
                         <TextBlock Style="{StaticResource RowLabel}" Text="Cancel &amp; discard" />
-                        <local:ShortcutBox x:Name="CancelKey" Text="{Binding Shortcuts.Cancel, UpdateSourceTrigger=PropertyChanged}" />
+                        <local:ShortcutBox x:Name="CancelKey" Gesture="{Binding Shortcuts.Cancel}" />
                     </StackPanel></Grid>
                     <Grid Style="{StaticResource Row}"><StackPanel Orientation="Horizontal">
                         <TextBlock Style="{StaticResource RowLabel}" Text="Open last transcript" />
-                        <local:ShortcutBox x:Name="OpenLastKey" Text="{Binding Shortcuts.OpenLastTranscript, UpdateSourceTrigger=PropertyChanged}" />
+                        <local:ShortcutBox x:Name="OpenLastKey" Gesture="{Binding Shortcuts.OpenLastTranscript}" />
                     </StackPanel></Grid>
                     <Grid Style="{StaticResource Row}"><StackPanel Orientation="Horizontal">
                         <TextBlock Style="{StaticResource RowLabel}" Text="Pause all shortcuts" />
-                        <local:ShortcutBox x:Name="PauseAllKey" Text="{Binding Shortcuts.PauseAllShortcuts, UpdateSourceTrigger=PropertyChanged}" />
+                        <local:ShortcutBox x:Name="PauseAllKey" Gesture="{Binding Shortcuts.PauseAllShortcuts}" />
                     </StackPanel></Grid>
 
                     <Grid Style="{StaticResource Row}" Margin="0,12,0,4"><StackPanel Orientation="Horizontal">
@@ -189,16 +197,20 @@
                 <StackPanel x:Name="TranscriptionPage" Visibility="Collapsed">
                     <TextBlock Style="{StaticResource PageTitle}" Text="Transcription" />
                     <Grid Style="{StaticResource Row}"><StackPanel Orientation="Horizontal">
-                        <TextBlock Style="{StaticResource RowLabel}" Text="Language" />
+                        <TextBlock Style="{StaticResource RowLabel}" Text="Model" />
                         <ComboBox x:Name="LanguageCombo" Style="{StaticResource Choice}" SelectedValue="{Binding Transcription.Language}" />
                     </StackPanel></Grid>
-                    <TextBlock Style="{StaticResource Hint}" Text="English uses NVIDIA Parakeet v2. Hindi, Hinglish and Auto-detect arrive in Phase 4." />
+                    <TextBlock Style="{StaticResource Hint}" Text="Each language uses its own speech model; download models on the Models page. Auto-detect uses Whisper turbo, which is slower than the language-specific models." />
 
                     <Grid Style="{StaticResource Row}"><StackPanel Orientation="Horizontal">
                         <TextBlock Style="{StaticResource RowLabel}" Text="CPU threads" />
                         <TextBox x:Name="ThreadsBox" Style="{StaticResource Number}" Text="{Binding Transcription.CpuThreads, UpdateSourceTrigger=PropertyChanged}" />
                         <TextBlock x:Name="ThreadsHint" VerticalAlignment="Center" Margin="8,0,0,0" />
                     </StackPanel></Grid>
+
+                    <CheckBox Margin="0,8,0,0" IsChecked="{Binding Transcription.TranscribeWhileRecording}"
+                              Content="Transcribe while recording (transcript ready about a second after you stop)" />
+                    <TextBlock Style="{StaticResource Hint}" Text="The speech model loads as soon as you start recording and works through your speech as you go. Turn off to use less CPU and memory during recordings." />
 
                     <TextBlock Style="{StaticResource Section}" Text="Speaker labels (Both mode)" />
                     <Grid Style="{StaticResource Row}"><StackPanel Orientation="Horizontal">
@@ -247,16 +259,32 @@
                     <CheckBox Content="Add a header (date, duration, mode, language, model)" IsChecked="{Binding Output.IncludeHeader}" Margin="0,8,0,3" />
 
                     <TextBlock Style="{StaticResource Section}" Text="After saving" />
-                    <CheckBox Content="Show a notification (click it to open the file)" IsChecked="{Binding Output.NotifyOnSave}" />
                     <CheckBox Content="Open the transcript" IsChecked="{Binding Output.OpenFileAfterSave}" />
                     <CheckBox Content="Copy the text to the clipboard" IsChecked="{Binding Output.CopyToClipboard}" />
+                    <TextBlock Style="{StaticResource Hint}" Text="The &quot;Transcript saved&quot; notification is under Notifications &amp; Sounds." />
                 </StackPanel>
 
-                <!-- ───────── Sounds & Notifications ───────── -->
+                <!-- ───────── Notifications & Sounds ───────── -->
                 <StackPanel x:Name="SoundsPage" Visibility="Collapsed">
-                    <TextBlock Style="{StaticResource PageTitle}" Text="Sounds &amp; Notifications" />
-                    <TextBlock Style="{StaticResource Hint}" Text="Notifications for saved transcripts are under Output → After saving. Errors are always shown." />
-                    <TextBlock Style="{StaticResource Hint}" Margin="0,10,0,0" Text="Coming later: start/stop sounds with preview and volume, and a reminder every few minutes while recording." />
+                    <TextBlock Style="{StaticResource PageTitle}" Text="Notifications &amp; Sounds" />
+                    <TextBlock Style="{StaticResource Section}" Margin="0,0,0,6" Text="Show a notification when" />
+                    <CheckBox Content="TrayTra starts (with the shortcut to use)" IsChecked="{Binding Notifications.AppStarted}" />
+                    <CheckBox Content="A recording starts (with how to stop it)" IsChecked="{Binding Notifications.RecordingStarted}" />
+                    <CheckBox Content="A recording is paused or resumed" IsChecked="{Binding Notifications.RecordingPaused}" />
+                    <CheckBox Content="A recording stops (by you, after silence, or at the maximum length)" IsChecked="{Binding Notifications.RecordingStopped}" />
+                    <CheckBox Content="A transcript is saved (click the notification to open it)" IsChecked="{Binding Notifications.TranscriptSaved}" />
+                    <CheckBox Content="Nothing was saved because no speech was found" IsChecked="{Binding Notifications.NothingSaved}" />
+                    <CheckBox Content="A recording is cancelled, or a push-to-talk press is too short" IsChecked="{Binding Notifications.RecordingDiscarded}" />
+                    <CheckBox Content="All shortcuts are paused or turned back on" IsChecked="{Binding Notifications.ShortcutsPaused}" />
+                    <CheckBox Content="The microphone or output changes during a recording" IsChecked="{Binding Notifications.AudioDeviceChanged}" />
+                    <StackPanel Orientation="Horizontal" Margin="0,8,0,4">
+                        <Button Content="Turn all on" Tag="on" Click="AllNotifications_Click" />
+                        <Button Content="Turn all off" Tag="off" Margin="8,0,0,0" Click="AllNotifications_Click" />
+                    </StackPanel>
+                    <TextBlock Style="{StaticResource Hint}" Text="Errors and problems are always shown. Recording notifications replace each other instead of piling up, and are silent so no notification sound ends up in a recording. Windows Do Not Disturb can still hide them." />
+
+                    <TextBlock Style="{StaticResource Section}" Text="Sounds" />
+                    <TextBlock Style="{StaticResource Hint}" Text="Coming later: start/stop sounds with preview and volume, and a reminder every few minutes while recording." />
                 </StackPanel>
 
                 <!-- ───────── Models ───────── -->
@@ -268,7 +296,7 @@
                         <TextBlock x:Name="ModelsFolderText" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="260" />
                         <Button Content="Open folder" Margin="8,0,0,0" Click="OpenModelsFolder_Click" />
                     </StackPanel></Grid>
-                    <TextBlock Style="{StaticResource Hint}" Margin="0,10,0,0" Text="Download, delete and verify buttons arrive with the model manager (Phase 4). Until then run tools\get-models.ps1." />
+                    <TextBlock Style="{StaticResource Hint}" Margin="0,10,0,0" Text="Models download from Hugging Face, are checked against a SHA-256 fingerprint, and resume if interrupted. This is the only time TrayTra uses the internet; your audio and text never leave this computer." />
                 </StackPanel>
 
                 <!-- ───────── Advanced ───────── -->

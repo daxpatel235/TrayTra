@@ -1,5 +1,8 @@
-# Builds TrayTra and runs all tests (C# and Python) on every push to main and every pull request,
-# natively on both x64 and ARM64 Windows.
+# Builds and tests TrayTra on every push to main and every pull request.
+#   core-and-worker: the shared C# logic (TrayTra.Core) and the Python transcription worker, natively
+#                    on all 6 targets: Windows, macOS and Linux, each on x64 and ARM64.
+#   windows-app:     the Windows tray app (WPF), x64 and ARM64.
+# The macOS and Linux tray apps join once the Avalonia port lands (SPEC §13).
 name: CI
 
 on:
@@ -16,16 +19,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-and-test:
-    name: build-and-test (${{ matrix.arch }})
+  core-and-worker:
+    name: core + worker (${{ matrix.os }}-${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - arch: x64
-            runner: windows-latest
-          - arch: arm64
-            runner: windows-11-arm
+          - { os: windows, arch: x64,   runner: windows-latest }
+          - { os: windows, arch: arm64, runner: windows-11-arm }
+          - { os: macos,   arch: x64,   runner: macos-15-intel }
+          - { os: macos,   arch: arm64, runner: macos-latest }
+          - { os: linux,   arch: x64,   runner: ubuntu-latest }
+          - { os: linux,   arch: arm64, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -43,24 +48,45 @@ jobs:
           cache: pip
           cache-dependency-path: src/TrayTra.Worker/pyproject.toml
 
-      - name: Set up the Python worker environment
-        shell: pwsh
-        run: ./tools/setup-dev.ps1 -Python "${{ steps.python.outputs.python-path }}"
-
-      - name: Build
-        run: dotnet build TrayTra.sln -c Release -nologo
-
-      - name: C# tests
+      - name: C# tests (TrayTra.Core)
         run: dotnet test tests/TrayTra.Tests/TrayTra.Tests.csproj -c Release -nologo --logger "trx;LogFileName=csharp.trx" --results-directory TestResults
 
-      # Tests that need the speech models (about 465 MB) are skipped on CI.
-      - name: Python tests
+      - name: Python worker environment
+        shell: bash
+        run: |
+          "${{ steps.python.outputs.python-path }}" -m venv .venv
+          if [ -x .venv/Scripts/python.exe ]; then PY=.venv/Scripts/python.exe; else PY=.venv/bin/python; fi
+          echo "PY=$PY" >> "$GITHUB_ENV"
+          "$PY" -m pip install --disable-pip-version-check --upgrade pip
+          "$PY" -m pip install --disable-pip-version-check -e "src/TrayTra.Worker[dev]"
+
+      # Tests that need the speech models (about 1 GB) are skipped on CI.
+      - name: Python worker tests
+        shell: bash
         working-directory: src/TrayTra.Worker
-        run: ../../.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider --junitxml=../../TestResults/python.xml
+        run: '"$GITHUB_WORKSPACE/$PY" -m pytest -q -p no:cacheprovider --junitxml="$GITHUB_WORKSPACE/TestResults/python.xml"'
 
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-results-${{ matrix.arch }}
+          name: test-results-${{ matrix.os }}-${{ matrix.arch }}
           path: TestResults/
+
+  windows-app:
+    name: windows app (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64,   runner: windows-latest }
+          - { arch: arm64, runner: windows-11-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build
+        run: dotnet build TrayTra.sln -c Release -nologo -p:TrayTraArch=${{ matrix.arch }}

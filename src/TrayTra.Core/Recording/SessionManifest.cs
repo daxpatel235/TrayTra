@@ -28,7 +28,7 @@ public sealed class SessionManifest
     public TranscriptLanguage Language { get; set; }
 
     /// <summary>File names (relative to the session folder) and their labels, e.g. mic.wav → "Me".</summary>
-    public List<TrackInfo> Tracks { get; init; } = new();
+    public List<TrackInfo> Tracks { get; init => field = value ?? new(); } = new(); // JSON null → empty
 
     /// <param name="Source">What the track captured. Phase 1 manifests have no Source: they are mic-only.</param>
     public sealed record TrackInfo(string Label, string FileName, RecordingMode Source = RecordingMode.Mic);
@@ -50,7 +50,8 @@ public sealed class SessionManifest
 
     /// <summary>Folder-safe, sortable id: 20261120-214503-mic-ab12.</summary>
     public static string NewId(DateTimeOffset startedAt, RecordingMode mode) =>
-        $"{startedAt.LocalDateTime:yyyyMMdd-HHmmss}-{Naming.FileNamer.ModeToken(mode)}-{Guid.NewGuid().ToString("N")[..4]}";
+        string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"{startedAt.LocalDateTime:yyyyMMdd-HHmmss}-{Naming.FileNamer.ModeToken(mode)}-{Guid.NewGuid().ToString("N")[..4]}");
 
     public void Save(string sessionDir)
     {

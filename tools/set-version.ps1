@@ -12,7 +12,7 @@
   The release workflow (.github\workflows\release.yml) checks that the git tag matches these.
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File tools\set-version.ps1 -Version 0.1.0
+  powershell -ExecutionPolicy Bypass -File tools\set-version.ps1 -Version 0.2.0
 #>
 param(
     [Parameter(Mandatory = $true)]

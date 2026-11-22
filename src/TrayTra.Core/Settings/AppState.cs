@@ -10,7 +10,7 @@ public sealed class AppState
 {
     public const int MaxRecent = 5;
 
-    public List<string> RecentTranscripts { get; set; } = new();
+    public List<string> RecentTranscripts { get; set => field = value ?? new(); } = new(); // JSON null → empty
 
     /// <summary>Adds a path to the top of the recent list (deduplicated, capped).</summary>
     public void AddRecent(string path)

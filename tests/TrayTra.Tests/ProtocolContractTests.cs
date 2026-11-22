@@ -31,7 +31,7 @@ public class ProtocolContractTests
                 new AudioTrack("Device", @"C:\r\device.wav", RecordingMode.Device),
             },
             Language = TranscriptLanguage.English,
-            Model = BuiltInModels.ParakeetV2English,
+            Model = ModelCatalog.BuiltIn.Find("parakeet-v2-en")!.ToSpec(),
             ModelDir = @"C:\m\parakeet-v2-en",
             VadModelPath = @"C:\m\silero-vad\silero_vad.onnx",
             VadThreshold = 0.4,
@@ -54,14 +54,25 @@ public class ProtocolContractTests
     }
 
     [Theory]
-    [InlineData("{\"type\":\"hello\",\"ProcessId\":4242,\"Version\":\"0.1.0\"}", typeof(HelloMessage))]
+    [InlineData("{\"type\":\"hello\",\"ProcessId\":4242,\"Version\":\"0.2.0\"}", typeof(HelloMessage))]
     [InlineData("{\"type\":\"progress\",\"JobId\":\"j1\",\"Fraction\":0.42,\"Stage\":\"Transcribing\"}", typeof(ProgressMessage))]
     [InlineData("{\"type\":\"job-failed\",\"JobId\":\"j1\",\"Error\":\"Model file missing\"}", typeof(JobFailedMessage))]
     [InlineData("{\"type\":\"idle\"}", typeof(IdleMessage))]
+    [InlineData("{\"type\":\"job-cancelled\",\"JobId\":\"j1\"}", typeof(JobCancelledMessage))]
     public void Python_worker_messages_are_understood(string line, Type expectedType)
     {
         var msg = JsonSerializer.Deserialize<PipeMessage>(line, MessageChannel.WireOptions);
         Assert.IsType(expectedType, msg);
+    }
+
+    [Fact]
+    public void Live_job_signals_are_written_as_the_worker_expects()
+    {
+        // src/TrayTra.Worker/traytra_worker/messages.py parses exactly these shapes.
+        Assert.Equal("{\"type\":\"finish-job\",\"JobId\":\"j1\"}",
+            JsonSerializer.Serialize<PipeMessage>(new FinishJobMessage("j1"), MessageChannel.WireOptions));
+        Assert.Equal("{\"type\":\"cancel-job\",\"JobId\":\"j1\"}",
+            JsonSerializer.Serialize<PipeMessage>(new CancelJobMessage("j1"), MessageChannel.WireOptions));
     }
 
     [Fact]

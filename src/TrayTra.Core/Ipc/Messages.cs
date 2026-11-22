@@ -6,8 +6,12 @@ namespace TrayTra.Core.Ipc;
 // Messages exchanged between TrayTra.exe (pipe server) and the Python transcription worker (pipe client, src/TrayTra.Worker/traytra_worker/messages.py).
 // Wire format: one JSON object per line (UTF-8), discriminated by "type".
 //
-//   tray → worker : start-job, exit
-//   worker → tray : hello, progress, job-done, job-failed, idle
+//   tray → worker : start-job, finish-job, cancel-job, exit
+//   worker → tray : hello, progress, job-done, job-failed, job-cancelled, idle
+//
+// Live jobs ("transcribe while recording"): start-job is sent with Live=true when a recording starts;
+// the worker follows the growing WAV files. finish-job = the recording stopped (files complete),
+// cancel-job = it was discarded (the worker closes the files and answers job-cancelled).
 //
 // Idle protocol: when the worker has been idle for its timeout it sends "idle" and keeps waiting.
 // The tray answers with "exit" (nothing queued) or "start-job" (a job arrived meanwhile).
@@ -15,15 +19,20 @@ namespace TrayTra.Core.Ipc;
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "type")]
 [JsonDerivedType(typeof(StartJobMessage), "start-job")]
+[JsonDerivedType(typeof(FinishJobMessage), "finish-job")]
+[JsonDerivedType(typeof(CancelJobMessage), "cancel-job")]
 [JsonDerivedType(typeof(ExitMessage), "exit")]
 [JsonDerivedType(typeof(HelloMessage), "hello")]
 [JsonDerivedType(typeof(ProgressMessage), "progress")]
 [JsonDerivedType(typeof(JobDoneMessage), "job-done")]
 [JsonDerivedType(typeof(JobFailedMessage), "job-failed")]
+[JsonDerivedType(typeof(JobCancelledMessage), "job-cancelled")]
 [JsonDerivedType(typeof(IdleMessage), "idle")]
 public abstract record PipeMessage;
 
 public sealed record StartJobMessage(TranscriptionJob Job) : PipeMessage;
+public sealed record FinishJobMessage(string JobId) : PipeMessage;
+public sealed record CancelJobMessage(string JobId) : PipeMessage;
 public sealed record ExitMessage : PipeMessage;
 
 public sealed record HelloMessage(int ProcessId, string Version) : PipeMessage;
@@ -31,6 +40,7 @@ public sealed record HelloMessage(int ProcessId, string Version) : PipeMessage;
 public sealed record ProgressMessage(string JobId, double Fraction, string Stage) : PipeMessage;
 public sealed record JobDoneMessage(string JobId, TranscriptionResult Result) : PipeMessage;
 public sealed record JobFailedMessage(string JobId, string Error) : PipeMessage;
+public sealed record JobCancelledMessage(string JobId) : PipeMessage;
 public sealed record IdleMessage : PipeMessage;
 
 /// <summary>Everything the worker needs to transcribe one recording. The worker never reads settings.json.</summary>
@@ -47,6 +57,8 @@ public sealed record TranscriptionJob
     public required string VadModelPath { get; init; }
     public double VadThreshold { get; init; } = 0.5;
     public int NumThreads { get; init; } = 4;
+    /// <summary>The recording is still running: follow the WAV files until finish-job.</summary>
+    public bool Live { get; init; }
     public required OutputSpec Output { get; init; }
 }
 

@@ -2,17 +2,36 @@ TrayTra - third-party components and licenses
 ==============================================
 
 TrayTra is an offline speech-to-text app. Everything runs on this PC: no audio or text is
-sent anywhere by TrayTra. The internet is used only during setup, to download the speech
-models listed below from the official sherpa-onnx releases on GitHub (each file is checked
-against a SHA-256 hash before it is installed).
+sent anywhere by TrayTra. The internet is used only to download the speech models listed
+below, during setup or from TrayTra's Settings > Models, from Hugging Face (each file pinned
+to a fixed version). Each file is checked against a SHA-256 hash before it is installed.
 
-Speech models (downloaded during setup)
----------------------------------------
-NVIDIA Parakeet TDT 0.6B v2 (English speech recognition)
+Speech models (each one downloaded only if you choose its language)
+-------------------------------------------------------------------
+NVIDIA Parakeet TDT 0.6B v2 (English)
   Copyright (c) NVIDIA Corporation.
   Licensed under the Creative Commons Attribution 4.0 International License (CC-BY-4.0):
   https://creativecommons.org/licenses/by/4.0/
   Original model: https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2
+  The int8 ONNX conversion used by TrayTra is published by the sherpa-onnx project (k2-fsa).
+
+AI4Bharat IndicConformer (Hindi)
+  Copyright (c) AI4Bharat. MIT License.
+  Original model: https://huggingface.co/ai4bharat/indicconformer_stt_hi_hybrid_ctc_rnnt_large
+  Changed for TrayTra: converted to ONNX, only the CTC branch with Hindi's outputs, int8 weights.
+  https://huggingface.co/daxpatel235/sherpa-onnx-indicconformer-hi-ctc-int8
+
+Oriserve Whisper-Hindi2Hinglish-Apex (Hinglish)
+  Copyright (c) Oriserve. Licensed under the Apache License 2.0:
+  https://www.apache.org/licenses/LICENSE-2.0
+  Original model: https://huggingface.co/Oriserve/Whisper-Hindi2Hinglish-Apex
+  (a fine-tune of OpenAI Whisper large-v3-turbo, MIT License)
+  Changed for TrayTra: converted to ONNX, int8 weights.
+  https://huggingface.co/daxpatel235/sherpa-onnx-whisper-hindi2hinglish-apex-int8
+
+OpenAI Whisper large-v3-turbo (Auto-detect)
+  Copyright (c) OpenAI. MIT License.
+  Original model: https://huggingface.co/openai/whisper-large-v3-turbo
   The int8 ONNX conversion used by TrayTra is published by the sherpa-onnx project (k2-fsa).
 
 Silero VAD (voice activity detection)

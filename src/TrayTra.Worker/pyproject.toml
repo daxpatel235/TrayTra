@@ -1,6 +1,6 @@
 [project]
 name = "traytra-worker"
-version = "0.1.0"
+version = "0.2.0"
 description = "TrayTra transcription worker: loads a speech model, transcribes recordings, writes transcripts."
 requires-python = ">=3.12,<3.13"
 # Exact pins: the worker is shipped frozen (PyInstaller), so builds must be reproducible.

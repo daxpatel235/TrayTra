@@ -51,6 +51,23 @@ def test_similar_words_at_a_different_time_are_kept():
     assert len(drop_echo_duplicates(segs, "Me", "Device")) == 2
 
 
+def test_a_reply_right_after_the_device_speech_is_never_cut():
+    segs = [
+        Segment(10.0, 18.0, "We can talk to the team about it next week.", "Device"),
+        Segment(18.5, 21.0, "Yes, I want to be sure that we have the numbers.", "Me"),
+    ]
+    assert [s.text for s in drop_echo_duplicates(segs, "Me", "Device")] == [s.text for s in segs]
+
+
+def test_three_common_words_during_device_speech_are_not_cut():
+    segs = [
+        Segment(30.0, 36.0, "I spoke to the client about the plan yesterday.", "Device"),
+        Segment(31.0, 34.0, "Did you talk about the plan with them?", "Me"),  # "about the plan": 3 words
+    ]
+    kept = [s.text for s in drop_echo_duplicates(segs, "Me", "Device")]
+    assert "Did you talk about the plan with them?" in kept
+
+
 def test_echo_filter_does_nothing_without_device_segments():
     segs = [Segment(0, 1, "Hello.", "Me")]
     assert drop_echo_duplicates(segs, "Me", "Device") == segs

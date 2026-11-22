@@ -19,6 +19,15 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
+        // TrayTra.exe --quit: ask the running TrayTra to quit (the uninstaller does this), then exit.
+        // No window, no logging, nothing that could show an error during uninstall.
+        if (e.Args.Any(a => a.Equals("--quit", StringComparison.OrdinalIgnoreCase)))
+        {
+            SingleInstance.SignalQuit();
+            Shutdown();
+            return;
+        }
+
         bool openSettings = e.Args.Any(a => a.Equals("--settings", StringComparison.OrdinalIgnoreCase));
         _instance = SingleInstance.TryAcquire(openSettings);
         if (_instance is null)
@@ -48,7 +57,7 @@ public partial class App : Application
             _tray = new TrayController(paths, store, settings, Dispatcher);
             _tray.Start();
             var tray = _tray;
-            _instance.Listen(tray.ShowAlreadyRunning, () => Dispatcher.BeginInvoke(() => tray.OpenSettings()));
+            _instance.Listen(tray.ShowAlreadyRunning, () => Dispatcher.BeginInvoke(() => tray.OpenSettings()), tray.RequestQuit);
             if (openSettings)
                 tray.OpenSettings();
             SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;

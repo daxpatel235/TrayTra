@@ -49,7 +49,9 @@ internal sealed class TrackRecorder : IDisposable
     private WasapiRecorder? _recorder;
     private MMDevice? _device;
     private WaveFileWriter? _writer;
+    private FileStream? _stream;
     private bool _armed;       // audio is being written (data before Arm / while paused is dropped)
+    private bool _writeFailed; // a disk write failed: nothing more is written (see WriteFailedLocked)
     private bool _wantCapture;  // false while paused or stopped: a late device open is undone at once
     private long _bytesWritten;
     private DateTime _lastFlush;
@@ -92,7 +94,11 @@ internal sealed class TrackRecorder : IDisposable
     {
         lock (_sync)
         {
-            _writer = new WaveFileWriter(_wavPath, FileFormat);
+            // Shared for reading: the worker follows this file while it is recorded (live transcription).
+            // NAudio 3 does not own a stream passed in: Stop() disposes it after the writer.
+            _stream = new FileStream(_wavPath, FileMode.Create, FileAccess.Write, FileShare.Read, bufferSize: 16 * 1024);
+            _writer = new WaveFileWriter(_stream, FileFormat);
+            _writer.Flush(); // the header goes to disk now: a live job may open the file right away
             _lastFlush = DateTime.UtcNow;
             _wantCapture = true;
         }
@@ -164,14 +170,44 @@ internal sealed class TrackRecorder : IDisposable
         {
             if (_writer is not null)
             {
-                if (_armed)
-                    FillGapLocked(exact: true); // every track ends exactly on the clock
+                try
+                {
+                    if (_armed && !_writeFailed)
+                        FillGapLocked(exact: true); // every track ends exactly on the clock
+                }
+                catch (Exception ex) when (IsWriteError(ex)) { Log.Warning(ex, "{Kind}: could not pad the end of the recording", _kind); }
                 _armed = false;
                 Log.Information("{Kind} capture closed; {Seconds:F1} s recorded", _kind, Recorded.TotalSeconds);
-                _writer.Dispose(); // writes the final header
-                _writer = null;
+                try
+                {
+                    _writer.Dispose(); // writes the final header
+                }
+                catch (Exception ex) when (IsWriteError(ex)) { Log.Warning(ex, "{Kind}: could not finalize the WAV header", _kind); }
+                finally
+                {
+                    _writer = null;
+                    try { _stream?.Dispose(); } // flushes and closes the file
+                    catch (Exception ex) when (IsWriteError(ex)) { Log.Warning(ex, "{Kind}: could not close the WAV file", _kind); }
+                    _stream = null;
+                }
             }
         }
+    }
+
+    private static bool IsWriteError(Exception ex) => ex is IOException or UnauthorizedAccessException or ObjectDisposedException;
+
+    /// <summary>
+    /// A disk write failed (disk full, file locked…): stop writing and report it once, so the recording
+    /// stops cleanly with what is already on disk instead of crashing a timer or audio thread.
+    /// Called inside the lock; returns the exception to raise outside it.
+    /// </summary>
+    private Exception? WriteFailedLocked(Exception ex)
+    {
+        if (_writeFailed)
+            return null;
+        _writeFailed = true;
+        Log.Error(ex, "{Kind}: writing the recording failed", _kind);
+        return new IOException($"TrayTra couldn't write the recording to disk ({ex.Message}).", ex);
     }
 
     public void Dispose() => Stop();
@@ -346,38 +382,57 @@ internal sealed class TrackRecorder : IDisposable
 
     private void OnDataAvailable(WasapiRecorder from, ReadOnlySpan<byte> buffer, AudioClientBufferFlags flags)
     {
+        Exception? failed = null;
         lock (_sync)
         {
-            if (_writer is null || !_armed || from != _recorder || buffer.IsEmpty)
+            if (_writer is null || !_armed || _writeFailed || from != _recorder || buffer.IsEmpty)
                 return;
-
-            FillGapLocked(exact: false);
-
-            if ((flags & AudioClientBufferFlags.Silent) != 0)
+            try
             {
-                // WASAPI says: treat this packet as silence whatever the bytes contain.
-                WriteSilenceLocked(buffer.Length);
+                FillGapLocked(exact: false);
+
+                if ((flags & AudioClientBufferFlags.Silent) != 0)
+                {
+                    // WASAPI says: treat this packet as silence whatever the bytes contain.
+                    WriteSilenceLocked(buffer.Length);
+                }
+                else
+                {
+                    _writer.Write(buffer);
+                    _bytesWritten += buffer.Length;
+                    if (Rms16(buffer) > SilenceRms)
+                        Interlocked.Exchange(ref _lastSoundTicks, DateTime.UtcNow.Ticks);
+                }
+                FlushIfDueLocked();
             }
-            else
+            catch (Exception ex) when (IsWriteError(ex))
             {
-                _writer.Write(buffer);
-                _bytesWritten += buffer.Length;
-                if (Rms16(buffer) > SilenceRms)
-                    Interlocked.Exchange(ref _lastSoundTicks, DateTime.UtcNow.Ticks);
+                failed = WriteFailedLocked(ex);
             }
-            FlushIfDueLocked();
         }
+        if (failed is not null && !_closed)
+            Faulted?.Invoke(this, failed);
     }
 
     private void OnTimer()
     {
+        Exception? failed = null;
         lock (_sync)
         {
-            if (_writer is null || !_armed)
+            if (_writer is null || !_armed || _writeFailed)
                 return;
-            FillGapLocked(exact: false); // loopback while nothing plays delivers no packets at all
-            FlushIfDueLocked();
+            try
+            {
+                FillGapLocked(exact: false); // loopback while nothing plays delivers no packets at all
+                FlushIfDueLocked();
+            }
+            catch (Exception ex) when (IsWriteError(ex))
+            {
+                failed = WriteFailedLocked(ex);
+            }
         }
+        if (failed is not null && !_closed)
+            Faulted?.Invoke(this, failed);
     }
 
     private void FillGapLocked(bool exact)

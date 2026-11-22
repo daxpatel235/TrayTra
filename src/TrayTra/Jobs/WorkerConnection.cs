@@ -111,7 +111,14 @@ internal sealed class WorkerConnection : IAsyncDisposable
         {
             Log.Debug(ex, "Worker pipe closed");
         }
-        RaiseDisconnected();
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Worker pipe reader failed");
+        }
+        finally
+        {
+            RaiseDisconnected(); // always: otherwise the current job would wait for an answer forever
+        }
     }
 
     private void RaiseDisconnected()

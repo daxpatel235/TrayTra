@@ -10,7 +10,8 @@ from traytra_worker.formatter import Segment
 
 _NON_WORD = re.compile(r"[^\w]+", re.UNICODE)
 
-MIN_ECHO_RUN = 3  # words in a row that must match the device audio before they are cut
+MIN_ECHO_RUN = 4  # words in a row that must match the device audio before they are cut
+# (3 cut the user's own words, e.g. "we can talk to the team" next to device speech about "the team")
 
 
 def _norm(token: str) -> str:
@@ -22,12 +23,13 @@ def overlap_seconds(a: Segment, b: Segment) -> float:
 
 
 def drop_echo_duplicates(segments: list[Segment], mic_label: str, device_label: str,
-                         min_similarity: float = 0.6, tolerance: float = 1.0) -> list[Segment]:
+                         min_similarity: float = 0.6) -> list[Segment]:
     """Removes what the microphone picked up from the speakers.
 
     Without headphones the mic hears the device audio too, so the other side's words would appear
-    twice ([Device] and [Me]). For each mic segment that overlaps device speech in time (within
-    ``tolerance`` seconds):
+    twice ([Device] and [Me]). An echo happens at the same moment as the device audio, so only mic
+    segments that really overlap device speech in time are checked (a reply that starts just after
+    the other side stops is never touched). For each such mic segment:
 
     * if most of its words (``min_similarity``) appear in that device speech, it is dropped;
     * otherwise runs of ``MIN_ECHO_RUN``+ words copied from the device speech are cut out, so
@@ -45,7 +47,7 @@ def drop_echo_duplicates(segments: list[Segment], mic_label: str, device_label: 
         if s.speaker != mic_label:
             result.append(s)
             continue
-        near = [d for d in device if d.start - tolerance < s.end and s.start < d.end + tolerance]
+        near = [d for d in device if overlap_seconds(s, d) > 0]
         if not near:
             result.append(s)
             continue

@@ -13,27 +13,60 @@ computer: no audio or text is sent anywhere by TrayTra. See [SPEC.md](SPEC.md) f
 | macOS | Planned |
 | Linux | Planned |
 
-**Version 0.1.0 — first release.** Mic, Device (system audio) and Both recording; push-to-talk /
-toggle / smart; pause / resume; cancel; crash recovery; English transcription with NVIDIA Parakeet
-TDT 0.6B v2 + Silero VAD; Both-mode transcripts merged by time with `[Me]` / `[Device]` labels.
-See [CHANGELOG.md](CHANGELOG.md).
+**What it does:** record your **microphone**, what your PC **plays** (calls, videos), or **both** at
+once, as push-to-talk or start/stop. You can pause, resume or cancel. In Both mode, the transcript
+shows who said what (`[Me]` / `[Device]`), in time order. Transcription runs while you record, so the
+text is ready about a second after you stop. If the PC crashes mid-recording, the audio is kept and
+can be transcribed at the next start.
 
-**Download (Windows):** from the GitHub *Releases* page, get the setup for your PC and run it:
+## Languages
+
+Pick a model in the tray menu → **Models**. Each one is downloaded once, then works offline.
+
+| In the menu | Writes | Good for | Download |
+|---|---|---|---|
+| **Parakeet (English)** | English, with punctuation and capitals | English speech: fastest and most accurate | about 630 MB |
+| **IndicConformer (Hindi)** | Hindi in Devanagari (नमस्ते) | Hindi speech | about 130 MB |
+| **Apex (Hinglish)** | Hindi and mixed Hindi-English in Roman letters (*namaste, kaise ho*) | Everyday Hinglish, chats, notes | about 990 MB |
+| **Auto-detect** | Whatever language it hears | Mixed or other languages, mainly English | about 990 MB |
+
+### How accurate and how fast?
+
+Measured on 10 minutes of real recorded speech per model (Google FLEURS test set), on an ordinary
+laptop (AMD Ryzen 5 5600H, 6 cores):
+
+| Model | Words right | 10 minutes of speech is transcribed in |
+|---|---|---|
+| Parakeet (English) | about **95 of 100** | about **30 seconds** |
+| IndicConformer (Hindi) | about **87 of 100** | about **25 seconds** |
+| Auto-detect, on English | about **94 of 100** | about 3 minutes |
+| Apex (Hinglish) | (no Roman-script reference to score against) | about 3½ minutes |
+
+Quiet microphones and far-away speakers are picked up too. TrayTra works at low priority and uses
+only your PC's fast cores, so other apps stay smooth while it transcribes.
+
+> **Tip:** for Hindi, use **IndicConformer (Hindi)** or **Apex (Hinglish)**. Auto-detect handles
+> English well but is not reliable on Hindi speech.
+
+## Download
+
+From the GitHub *Releases* page, get the setup for your PC and run it:
 
 | Your PC | Setup |
 |---|---|
-| Windows 10 / 11, Intel or AMD (x64) | `TrayTra-Setup-0.1.0-x64.exe` |
-| Windows 11 on ARM (ARM64) | `TrayTra-Setup-0.1.0-arm64.exe` |
+| Windows 10 / 11, Intel or AMD (x64) | `TrayTra-Setup-0.2.0-x64.exe` |
+| Windows 11 on ARM (ARM64) | `TrayTra-Setup-0.2.0-arm64.exe` |
 
 Not sure? *Settings* → *System* → *About* → *System type* says "x64-based processor" or
-"ARM-based processor".
+"ARM-based processor". Setup asks which languages to download; you can add or remove them later in
+TrayTra's *Settings* → *Models*. See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
 
 ## Architecture
 
 | Part | Language | Why |
 |---|---|---|
 | `TrayTra.exe` — tray, menu, shortcuts, recording, Settings window, job queue | C# / .NET 10, WPF | Always running: low-level keyboard hook, WASAPI capture, Fluent UI, ~35 MB RAM idle |
-| Transcription worker — models, VAD, merge, output | Python 3.12 | The Hindi / Hinglish / Whisper models (Phase 4) are only first-class in Python; runs on Windows, macOS and Linux |
+| Transcription worker — models, VAD, merge, output | Python 3.12 | The speech models (Parakeet, IndicConformer, Whisper) run through sherpa-onnx, which is first-class in Python; runs on Windows, macOS and Linux |
 | Shared logic (`TrayTra.Core`) — settings, naming, shortcuts, recovery, IPC | C# / .NET 10 | Plain .NET with no Windows dependencies, shared by every platform |
 
 The Windows-specific parts (tray UI, keyboard hook, WASAPI recording, toasts, installer) are kept
@@ -51,15 +84,16 @@ need Python installed.
 - Windows 10 2004+ or Windows 11, x64 or ARM64
 - [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (`winget install Microsoft.DotNet.SDK.10`)
 - Python 3.12 for the PC's CPU, x64 or ARM64 (`winget install Python.Python.3.12`)
-- About 1 GB free disk space for the English model
+- About 1 GB free disk space for the English model (up to 3 GB with every language)
 
 ## First-time setup
 
 From the repo root:
 
 ```powershell
-# 1. Speech models (Parakeet v2 int8 ≈ 460 MB + Silero VAD) → C:\ProgramData\TrayTra\models\
-#    Downloads from the official sherpa-onnx GitHub releases, verifies SHA-256, resumes if interrupted.
+# 1. Speech models (English Parakeet v2 int8 ≈ 630 MB + Silero VAD) → C:\ProgramData\TrayTra\models\
+#    Uses the app's catalog (src\TrayTra.Core\Models\models.json): same files and SHA-256 values,
+#    resumes if interrupted. Add more with -Ids, e.g. -Ids indicconformer-hi,hinglish-apex
 powershell -ExecutionPolicy Bypass -File tools\get-models.ps1
 
 # 2. Python worker environment (.venv with pinned numpy, sherpa-onnx, pytest, PyInstaller)
@@ -94,46 +128,26 @@ NumPy, sherpa-onnx and ONNX Runtime).
 Needs Inno Setup 6 (`winget install JRSoftware.InnoSetup`) and the `.venv` from `tools\setup-dev.ps1`.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1              # this PC's CPU
-powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1 -Arch arm64 -WorkerDir <arm64 worker folder>
+powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1 [-Arch x64|arm64]
 ```
 
-Output: `artifacts\installer\TrayTra-Setup-<version>-<arch>.exe` (≈ 67 MB), one setup per CPU:
-`x64` or `arm64`. The version comes from `<Version>` in `Directory.Build.props`. The .NET app
-cross-compiles, but the frozen Python worker must be built on a PC with the same CPU, so an ARM64
-setup built on an x64 PC needs a worker folder from an ARM64 PC (GitHub Actions does this for you).
-The script checks that both executables match the chosen CPU. The setup:
+Output: `artifacts\installer\TrayTra-Setup-<version>-<arch>.exe`. The version comes from `<Version>` in
+`Directory.Build.props`. The setup:
 
 - installs a self-contained TrayTra (includes the .NET runtime and the frozen Python worker, so
   nothing else has to be installed) into `C:\Program Files\TrayTra\`;
-- downloads the English model (≈ 465 MB) from the official sherpa-onnx GitHub releases, checks its
-  SHA-256, and installs it into `C:\ProgramData\TrayTra\models\` (skipped if already there);
+- lets you choose the languages to download now: English (≈ 630 MB, preselected), Hindi
+  (≈ 130 MB), Hinglish (≈ 990 MB) and Auto-detect (≈ 990 MB). The voice detector (< 1 MB)
+  comes with any of them. Every file is checked against its SHA-256 and installed into
+  `C:\ProgramData\TrayTra\models\` (skipped if already there). The list is generated from the app's
+  model catalog (`src\TrayTra.Core\Models\models.json`), so setup and *Settings → Models* always
+  offer the same files. Languages can be added or removed later in *Settings → Models*;
 - offers *Start with Windows* and a desktop shortcut, and starts TrayTra at the end;
 - on uninstall, asks whether to also delete the models, settings and logs (transcripts are kept).
 
-The installer is not code-signed yet, so Windows SmartScreen shows "Windows protected your PC" →
-*More info* → *Run anyway*.
-
-## CI and releases (GitHub Actions)
-
-- **CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)): every push to `main` and every pull
-  request builds the solution and runs the C# and Python tests natively on x64 (`windows-latest`)
-  and ARM64 (`windows-11-arm`) Windows. Tests that need the speech models are skipped there.
-- **Release** ([.github/workflows/release.yml](.github/workflows/release.yml)): pushing a tag
-  `vX.Y.Z` checks that the tag matches the version in the code and that `CHANGELOG.md` has a
-  `## [X.Y.Z]` section, runs all tests on x64 and ARM64, builds the worker on each, then builds
-  `TrayTra-Setup-X.Y.Z-x64.exe` and `TrayTra-Setup-X.Y.Z-arm64.exe` and publishes a GitHub Release
-  with both setups, their SHA-256 and the changelog section as release notes.
-
-To make a release:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File tools\set-version.ps1 -Version X.Y.Z   # all version strings
-# add a "## [X.Y.Z] - YYYY-MM-DD" section to CHANGELOG.md
-git commit -am "Release vX.Y.Z"
-git tag vX.Y.Z
-git push origin main vX.Y.Z
-```
+Installing a newer version over an older one upgrades it in place (same app id); settings and
+models are kept. The installer is not code-signed yet, so Windows SmartScreen shows "Windows
+protected your PC" → *More info* → *Run anyway*.
 
 ## Using it
 
@@ -148,6 +162,8 @@ git push origin main vX.Y.Z
 | Pause / resume all shortcuts | `Ctrl+Alt+F12` |
 
 - Push-to-talk presses shorter than 0.5 s are ignored. Only one recording at a time.
+- **Language:** tray menu → *Models* → Parakeet (English), IndicConformer (Hindi), Apex (Hinglish)
+  or Auto-detect. A model that isn't downloaded yet shows *download…* and opens *Settings → Models*.
 - Tray icon: the TrayTra logo (blue on white) when idle; red while recording the mic, blue for
   device, purple for both, orange while transcribing.
 - **Device mode** records the Windows default output (followed if you switch to headphones
@@ -160,12 +176,25 @@ git push origin main vX.Y.Z
   ```
   Labels are editable (Settings → Transcription). Without headphones the mic also hears the
   speakers; words the mic picked up from the device audio are removed from the `[Me]` lines.
+- **Transcribe while recording** (default on, Settings → Transcription): the model loads when you
+  start recording and speech is transcribed as you talk, so the transcript is ready about a second
+  after you stop, however long the recording. Measured on a Ryzen 5 5600H: a 165 s recording is
+  saved 0.8 s after stop (18 s without it).
+- **CPU use:** TrayTra counts the PC's performance cores (up to 8) and runs at low priority, so the
+  PC stays responsive. *Settings → Transcription → CPU threads* overrides it (0 = automatic).
 - **Pause** releases the microphone/output (the Windows mic indicator turns off); paused time is not
   part of the recording.
 - **Crash recovery:** if TrayTra was closed or crashed during a recording, or a transcription failed,
   the audio is kept. At the next start a notification offers *Transcribe* / *Delete*, and the tray
   menu shows *Unfinished Recordings*.
+- **Notifications:** a notification tells you when a recording starts (and how to stop it), is
+  paused or resumed, stops, is saved or discarded. Choose which ones you want in Settings →
+  *Notifications & Sounds*; errors are always shown. Recording notifications replace each other
+  instead of piling up and are silent, so no notification sound ends up in a recording.
 - **Settings:** tray menu → *Settings…* (or `TrayTra.exe --settings`).
+- **Uninstall:** tray menu → *Uninstall TrayTra…* (or Windows Settings → Apps → Installed apps).
+  After you confirm, TrayTra closes itself (any recording in progress is saved), then the
+  uninstaller asks whether to keep your models and settings. Transcripts are never deleted.
 
 Diagnostic: transcribe any WAV (any rate/channels) without the tray app:
 
@@ -200,24 +229,22 @@ src/TrayTra/            Tray app (WPF): tray icon & menu, keyboard hook, recordi
   Settings/             Settings window
   Tray/                 Tray icon rendering, menu, app wiring (TrayController)
 src/TrayTra.Core/       Shared C#: settings, IPC messages, file naming, shortcuts, timeline, recovery
-src/TrayTra.Worker/     Python worker (package traytra_worker): WAV reader, Silero VAD, Parakeet
+src/TrayTra.Worker/     Python worker (package traytra_worker): WAV reader, Silero VAD, speech models
                         (sherpa-onnx), Both-mode merge, formatting, output; tests/ (pytest)
 tests/TrayTra.Tests/    xUnit tests for all non-UI C# logic
 tests/protocol/         Pipe contract shared by the C# and Python tests
-tools/                  setup-dev.ps1, get-models.ps1, build-worker.ps1, build-installer.ps1,
-                        set-version.ps1, make-icons.ps1
-installer/              Inno Setup script (TrayTra.iss) and third-party notices
-.github/workflows/      CI (build + tests) and release (setup .exe → GitHub Release)
+tools/                  get-models.ps1, setup-dev.ps1, build-worker.ps1, build-installer.ps1, make-icons.ps1
+tools/convert/          How the Hindi and Hinglish models were converted and published to Hugging Face
+tools/eval/             Accuracy and speed tests (FLEURS benchmark, 10-minute runs, thread layouts)
 assets/icons/           app.ico, logo.png, installer images (all drawn by tools/make-icons.ps1)
 ```
 
-## License
-
-TrayTra is released under the [MIT License](LICENSE).
-
-## Third-party licenses & credits
+## Licenses & credits
 
 - NVIDIA Parakeet TDT 0.6B v2: CC-BY-4.0 (attribution: NVIDIA)
+- AI4Bharat IndicConformer (Hindi): MIT
+- Oriserve Whisper-Hindi2Hinglish-Apex: Apache-2.0 (based on OpenAI Whisper, MIT)
+- OpenAI Whisper large-v3-turbo: MIT
 - Silero VAD: MIT
 - sherpa-onnx (k2-fsa): Apache-2.0
 - ONNX Runtime: MIT

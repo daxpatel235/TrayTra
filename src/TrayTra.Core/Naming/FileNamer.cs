@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using TrayTra.Core.Settings;
 
@@ -32,8 +33,9 @@ public static class FileNamer
             pattern = "transcript_{date}_{time}_{mode}";
 
         string name = pattern
-            .Replace("{date}", startedLocal.ToString("yyyy-MM-dd"), StringComparison.OrdinalIgnoreCase)
-            .Replace("{time}", startedLocal.ToString("HH-mm-ss"), StringComparison.OrdinalIgnoreCase)
+            // Invariant: Thai or Hijri calendars would otherwise give "2569-…" or "1448-…" names.
+            .Replace("{date}", startedLocal.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), StringComparison.OrdinalIgnoreCase)
+            .Replace("{time}", startedLocal.ToString("HH-mm-ss", CultureInfo.InvariantCulture), StringComparison.OrdinalIgnoreCase)
             .Replace("{mode}", ModeToken(mode), StringComparison.OrdinalIgnoreCase)
             .Replace("{lang}", LanguageToken(lang), StringComparison.OrdinalIgnoreCase);
 

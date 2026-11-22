@@ -39,9 +39,21 @@ public sealed class SettingsStore
         if (!File.Exists(_path))
             return new AppSettings();
 
+        string text;
         try
         {
-            var root = JsonNode.Parse(File.ReadAllText(_path),
+            text = ReadWithRetry(_path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Locked by another program or not readable: use defaults this time, keep the file as it is.
+            LastLoadError = $"settings.json couldn't be read ({ex.Message}).";
+            return new AppSettings();
+        }
+
+        try
+        {
+            var root = JsonNode.Parse(text,
                 documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true })
                 as JsonObject ?? throw new JsonException("settings.json is not a JSON object.");
 
@@ -49,14 +61,34 @@ public sealed class SettingsStore
             var settings = root.Deserialize<AppSettings>(JsonOptions) ?? new AppSettings();
             Normalize(settings);
             if (migrated)
-                Save(settings);
+            {
+                try { Save(settings); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* migrated in memory; saved next time */ }
+            }
             return settings;
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or NotSupportedException or FormatException)
         {
             LastLoadError = ex.Message;
-            try { File.Copy(_path, _path + ".bad", overwrite: true); } catch (IOException) { /* best effort */ }
+            try { File.Copy(_path, _path + ".bad", overwrite: true); }
+            catch (Exception copyError) when (copyError is IOException or UnauthorizedAccessException) { /* best effort */ }
             return new AppSettings();
+        }
+    }
+
+    /// <summary>An editor or sync client may hold the file for a moment: retry briefly.</summary>
+    private static string ReadWithRetry(string path)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return File.ReadAllText(path);
+            }
+            catch (IOException) when (attempt < 5)
+            {
+                Thread.Sleep(100);
+            }
         }
     }
 
@@ -88,11 +120,42 @@ public sealed class SettingsStore
         if (version < 1)
             version = 1;
 
+        // v1 → v2: notification switches move into their own "Notifications" section.
+        //   General.StartupNotification → Notifications.AppStarted
+        //   Output.NotifyOnSave         → Notifications.TranscriptSaved and .NothingSaved
+        if (version < 2)
+        {
+            var notifications = root["Notifications"] as JsonObject ?? new JsonObject();
+            if (TakeBool(root["General"] as JsonObject, "StartupNotification") is bool startup)
+                notifications["AppStarted"] = startup;
+            if (TakeBool(root["Output"] as JsonObject, "NotifyOnSave") is bool onSave)
+            {
+                notifications["TranscriptSaved"] = onSave;
+                notifications["NothingSaved"] = onSave;
+            }
+            if (notifications.Count > 0)
+                root["Notifications"] = notifications;
+            version = 2;
+        }
+
         // Future steps go here, one per schema bump, e.g.:
-        // if (version < 2) { /* rename/convert fields in `root` */ version = 2; }
+        // if (version < 3) { /* rename/convert fields in `root` */ version = 3; }
 
         root["SchemaVersion"] = version;
         return true;
+    }
+
+    /// <summary>Removes a property (case-insensitive) and returns its value when it was a boolean.</summary>
+    private static bool? TakeBool(JsonObject? section, string name)
+    {
+        if (section is null)
+            return null;
+        string? key = section.Select(p => p.Key).FirstOrDefault(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase));
+        if (key is null)
+            return null;
+        var node = section[key];
+        section.Remove(key);
+        return node is JsonValue v && v.TryGetValue(out bool b) ? b : null;
     }
 
     /// <summary>Clamps out-of-range values a user may have typed by hand.</summary>
@@ -103,7 +166,10 @@ public sealed class SettingsStore
         s.Audio ??= new();
         s.Transcription ??= new();
         s.Output ??= new();
+        s.Notifications ??= new();
         s.Advanced ??= new();
+        foreach (object section in new object[] { s.General, s.Shortcuts, s.Audio, s.Transcription, s.Output, s.Notifications, s.Advanced })
+            ResetUndefinedEnums(section);
 
         s.Shortcuts.MinPushToTalkSeconds = Math.Clamp(s.Shortcuts.MinPushToTalkSeconds, 0, 5);
         s.Audio.AutoStopSilenceMinutes = Math.Max(0, s.Audio.AutoStopSilenceMinutes);
@@ -119,6 +185,23 @@ public sealed class SettingsStore
             s.Output.Folder = AppPaths.DefaultTranscriptsDir;
         if (string.IsNullOrWhiteSpace(s.Output.FileNamePattern))
             s.Output.FileNamePattern = new OutputSettings().FileNamePattern;
+    }
+
+    /// <summary>
+    /// JSON accepts numbers for enums ("Language": 42): an undefined value goes back to the section's
+    /// default instead of silently behaving like some other option.
+    /// </summary>
+    private static void ResetUndefinedEnums(object section)
+    {
+        object? defaults = null;
+        foreach (var p in section.GetType().GetProperties())
+        {
+            if (!p.PropertyType.IsEnum || !p.CanRead || !p.CanWrite || p.PropertyType.IsDefined(typeof(FlagsAttribute), false))
+                continue; // flags combine values, so IsDefined doesn't apply
+            object value = p.GetValue(section)!;
+            if (!Enum.IsDefined(p.PropertyType, value))
+                p.SetValue(section, p.GetValue(defaults ??= Activator.CreateInstance(section.GetType())!));
+        }
     }
 
     /// <summary>Speaker labels appear as "[Label]:" — keep them short, single-line and bracket-free.</summary>

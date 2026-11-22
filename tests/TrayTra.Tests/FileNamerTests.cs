@@ -7,6 +7,26 @@ public class FileNamerTests
 {
     private static readonly DateTime Start = new(2026, 11, 20, 21, 45, 3);
 
+    [Theory]
+    [InlineData("th-TH")] // Buddhist calendar: 2569
+    [InlineData("ar-SA")] // Hijri calendar: 1448
+    public void Dates_in_names_use_the_Gregorian_calendar_whatever_the_PC_region(string culture)
+    {
+        var before = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo(culture);
+            Assert.StartsWith("transcript_" + Start.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+                FileNamer.Expand("transcript_{date}_{time}_{mode}", Start, RecordingMode.Mic, TranscriptLanguage.English));
+            Assert.StartsWith(Start.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture),
+                TrayTra.Core.Recording.SessionManifest.NewId(new DateTimeOffset(Start), RecordingMode.Mic));
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = before;
+        }
+    }
+
     [Fact]
     public void Default_pattern_matches_spec_example()
     {

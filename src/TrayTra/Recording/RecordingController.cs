@@ -34,6 +34,9 @@ internal sealed class RecordingController : IDisposable
     private SessionManifest? _session;
     private string? _sessionDir;
     private string? _lostDevice;
+    // The transcription job, built once when the recording starts (model resolved then). Stop reuses
+    // it, so removing a model or a settings change mid-recording can't leave a live job unfinished.
+    private TranscriptionJob? _job;
 
     // Opening devices is asynchronous (start and resume). A stop/discard that arrives meanwhile
     // (e.g. a very short push-to-talk press) is remembered and applied as soon as the devices are open.
@@ -41,24 +44,35 @@ internal sealed class RecordingController : IDisposable
     private enum PendingAction { None, Stop, Discard }
     private PendingAction _pending;
 
-    public RecordingController(Dispatcher ui, AppPaths paths, Func<AppSettings> settings)
+    private readonly ModelStore _models;
+
+    public RecordingController(Dispatcher ui, AppPaths paths, ModelStore models, Func<AppSettings> settings)
     {
         _ui = ui;
         _paths = paths;
+        _models = models;
         _settings = settings;
         // Runs only while recording: checks auto-stop rules and refreshes the elapsed time.
         _tick = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => OnTick(), ui);
         _tick.Stop();
     }
 
+    /// <summary>A recording started (devices open). Carries a live job for "transcribe while recording".</summary>
+    public event Action<TranscriptionJob>? RecordingStarted;
     /// <summary>A finished recording is ready to transcribe.</summary>
     public event Action<TranscriptionJob>? RecordingFinished;
+    /// <summary>A recording was discarded: (job id, session folder). The handler deletes the folder
+    /// (after cancelling a live job that may still be reading it).</summary>
+    public event Action<string, string>? RecordingDiscarded;
     /// <summary>Recording started/stopped/paused/resumed.</summary>
     public event Action? StateChanged;
     /// <summary>Once per second while recording.</summary>
     public event Action? Tick;
-    /// <summary>A message for the user (auto-stop, device lost, fallback device…).</summary>
-    public event Action<string, string>? Notice;
+    /// <summary>A message for the user: (kind, title, text). Device changes, fallback device, device lost.</summary>
+    public event Action<NotificationKind, string, string>? Notice;
+
+    /// <summary>Why and after how long the last recording stopped (set before <see cref="RecordingFinished"/>).</summary>
+    public (StopReason Reason, TimeSpan Length) LastStop { get; private set; }
 
     public RecordingMode? ActiveMode => _session?.Mode;
     /// <summary>True from the moment a recording starts opening until it is stopped.</summary>
@@ -76,9 +90,7 @@ internal sealed class RecordingController : IDisposable
             return;
 
         var s = _settings();
-        var model = BuiltInModels.ParakeetV2English;
-        if (!BuiltInModels.IsInstalled(_paths.ModelsRoot, model) || !File.Exists(BuiltInModels.VadPath(_paths.ModelsRoot)))
-            throw new InvalidOperationException("The English model isn't installed. Run tools\\get-models.ps1, then try again.");
+        ResolveModel(s.Transcription.Language); // fails early, before any device opens
 
         var started = DateTimeOffset.Now;
         var manifest = new SessionManifest
@@ -90,6 +102,7 @@ internal sealed class RecordingController : IDisposable
             Tracks = SessionManifest.TracksFor(mode, s.Transcription.MicLabel, s.Transcription.DeviceLabel),
         };
         string dir = Path.Combine(_paths.RecordingTempDir, manifest.Id);
+        var job = BuildJob(manifest, dir);
         Directory.CreateDirectory(dir);
         manifest.Save(dir);
 
@@ -103,6 +116,7 @@ internal sealed class RecordingController : IDisposable
         _clock = clock;
         _session = manifest;
         _sessionDir = dir;
+        _job = job;
         _lostDevice = null;
         IsPaused = false;
         _busy = true;
@@ -132,18 +146,22 @@ internal sealed class RecordingController : IDisposable
 
         foreach (var t in tracks)
         {
-            t.Faulted += (r, _) => _ui.BeginInvoke(() => OnTrackFaulted(r));
+            t.Faulted += (r, ex) => _ui.BeginInvoke(() => OnTrackFaulted(r, ex));
             t.DeviceSwitched += (r, name) => _ui.BeginInvoke(() =>
             {
                 if (_tracks?.Contains(r) == true)
-                    Notice?.Invoke("Output changed", $"Now recording the sound of {name}.");
+                    Notice?.Invoke(NotificationKind.AudioDeviceChanged, "Output changed", $"Now recording the sound of {name}.");
             });
         }
         _tick.Start();
         Log.Information("Recording {Mode} started → {Dir} ({Devices})", mode, dir, string.Join(" + ", tracks.Select(t => t.DeviceName)));
 
+        if (s.Transcription.TranscribeWhileRecording)
+            RecordingStarted?.Invoke(job with { Live = true });
+
         foreach (var t in tracks.Where(t => t.UsedFallbackDevice))
-            Notice?.Invoke(t.Kind == CaptureKind.Microphone ? "Microphone not found" : "Output device not found",
+            Notice?.Invoke(NotificationKind.AudioDeviceChanged,
+                t.Kind == CaptureKind.Microphone ? "Microphone not found" : "Output device not found",
                 $"Recording from the Windows default instead: {t.DeviceName}");
 
         ApplyPending();
@@ -182,8 +200,16 @@ internal sealed class RecordingController : IDisposable
             Log.Warning(ex, "Could not resume recording");
             if (_tracks == tracks)
             {
-                _lostDevice = ex.Message;
-                Stop(StopReason.DeviceLost);
+                if (_pending == PendingAction.Discard)
+                {
+                    _pending = PendingAction.None;
+                    Discard(); // the user already chose Cancel: never turn that into a saved transcript
+                }
+                else
+                {
+                    _lostDevice = ex.Message;
+                    Stop(StopReason.DeviceLost);
+                }
             }
             return;
         }
@@ -214,29 +240,29 @@ internal sealed class RecordingController : IDisposable
 
         var session = _session;
         var dir = _sessionDir;
+        var job = _job!;
         var elapsed = FinishTracks();
 
         session.State = SessionState.Queued;
         session.StoppedAt = DateTimeOffset.Now;
-        session.Save(dir);
-        Log.Information("Recording {Id} stopped ({Reason}), {Seconds:F1} s", session.Id, reason, elapsed.TotalSeconds);
-
-        switch (reason)
+        try { session.Save(dir); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            case StopReason.Silence:
-                Notice?.Invoke("Recording stopped", $"No sound for {_settings().Audio.AutoStopSilenceMinutes} min. Transcribing what was recorded.");
-                break;
-            case StopReason.MaxLength:
-                Notice?.Invoke("Recording stopped", "Maximum recording length reached. Transcribing what was recorded.");
-                break;
-            case StopReason.DeviceLost:
-                Notice?.Invoke(_lostDevice is null ? "Audio device disconnected" : "Audio device problem",
-                    (_lostDevice is null ? "" : _lostDevice + "\n") + "What was recorded is saved and being transcribed.");
-                break;
+            // Only the recovery note; the audio is closed and the job below still runs.
+            Log.Warning(ex, "Could not update session.json for {Id}", session.Id);
+        }
+        Log.Information("Recording {Id} stopped ({Reason}), {Seconds:F1} s", session.Id, reason, elapsed.TotalSeconds);
+        LastStop = (reason, elapsed);
+
+        // Silence and maximum length are reported by the tray with its "Recording stopped" notification.
+        if (reason == StopReason.DeviceLost)
+        {
+            Notice?.Invoke(NotificationKind.Always, _lostDevice is null ? "Audio device disconnected" : "Audio device problem",
+                (_lostDevice is null ? "" : _lostDevice + "\n") + "What was recorded is saved and being transcribed.");
         }
 
         StateChanged?.Invoke();
-        RecordingFinished?.Invoke(BuildJob(session, dir));
+        RecordingFinished?.Invoke(job);
     }
 
     /// <summary>Stops and deletes the recording (cancel, or a too-short push-to-talk press).</summary>
@@ -248,20 +274,33 @@ internal sealed class RecordingController : IDisposable
             _pending = PendingAction.Discard;
             return;
         }
-        if (_tracks is null || _sessionDir is null)
+        if (_tracks is null || _sessionDir is null || _session is null)
             return;
         var dir = _sessionDir;
+        var id = _session.Id;
         FinishTracks();
-        TryDelete(dir);
-        Log.Information("Recording discarded");
+        Log.Information("Recording {Id} discarded", id);
+        if (RecordingDiscarded is { } handler)
+            handler(id, dir);
+        else
+            TryDelete(dir);
         StateChanged?.Invoke();
+    }
+
+    /// <summary>The installed model for a language (and the voice detector), or a clear error.</summary>
+    private CatalogModel ResolveModel(TranscriptLanguage language)
+    {
+        if (!_models.IsVadInstalled)
+            throw new InvalidOperationException("The voice detection model is missing. Download it in Settings → Models.");
+        return _models.InstalledFor(language) ?? throw new InvalidOperationException(
+            $"No {LanguageNames.Describe(language)} model is installed. Download one in Settings → Models, or choose another language.");
     }
 
     /// <summary>Builds the worker job from the current settings.</summary>
     public TranscriptionJob BuildJob(SessionManifest session, string dir, IReadOnlyList<SessionManifest.TrackInfo>? tracks = null)
     {
         var s = _settings();
-        var model = BuiltInModels.ParakeetV2English;
+        var model = ResolveModel(session.Language);
         return new TranscriptionJob
         {
             JobId = session.Id,
@@ -269,9 +308,9 @@ internal sealed class RecordingController : IDisposable
             StartedAt = session.StartedAt,
             Tracks = (tracks ?? session.Tracks).Select(t => new AudioTrack(t.Label, Path.Combine(dir, t.FileName), t.Source)).ToList(),
             Language = session.Language,
-            Model = model,
-            ModelDir = BuiltInModels.ModelDir(_paths.ModelsRoot, model),
-            VadModelPath = BuiltInModels.VadPath(_paths.ModelsRoot),
+            Model = model.ToSpec(),
+            ModelDir = _models.DirOf(model),
+            VadModelPath = _models.VadPath,
             VadThreshold = s.Transcription.VadThreshold,
             NumThreads = s.Transcription.EffectiveCpuThreads,
             Output = new OutputSpec
@@ -363,7 +402,11 @@ internal sealed class RecordingController : IDisposable
         var elapsed = _clock?.Elapsed ?? TimeSpan.Zero;
         Detach();
         foreach (var t in tracks)
-            t.Dispose(); // closes the device immediately and finalizes the WAV
+        {
+            // Each track on its own: one failing (e.g. disk full) must not leave another device open.
+            try { t.Dispose(); } // closes the device immediately and finalizes the WAV
+            catch (Exception ex) { Log.Error(ex, "Could not close the {Kind} track cleanly", t.Kind); }
+        }
         return elapsed;
     }
 
@@ -401,15 +444,20 @@ internal sealed class RecordingController : IDisposable
         Tick?.Invoke();
     }
 
-    private void OnTrackFaulted(TrackRecorder track)
+    private void OnTrackFaulted(TrackRecorder track, Exception? error)
     {
         if (_tracks?.Contains(track) != true)
             return;
-        _lostDevice = track.Kind == CaptureKind.Microphone
-            ? $"The microphone ({track.DeviceName}) was disconnected."
-            : $"The output device ({track.DeviceName}) was disconnected.";
+        _lostDevice = error is IOException
+            ? error.Message // the recording couldn't be written to disk
+            : track.Kind == CaptureKind.Microphone
+                ? $"The microphone ({track.DeviceName}) was disconnected."
+                : $"The output device ({track.DeviceName}) was disconnected.";
         if (_busy)
-            _pending = PendingAction.Stop;
+        {
+            if (_pending != PendingAction.Discard) // a pending Cancel stays a Cancel
+                _pending = PendingAction.Stop;
+        }
         else
             Stop(StopReason.DeviceLost);
     }
@@ -421,6 +469,7 @@ internal sealed class RecordingController : IDisposable
         _clock = null;
         _session = null;
         _sessionDir = null;
+        _job = null;
         IsPaused = false;
     }
 

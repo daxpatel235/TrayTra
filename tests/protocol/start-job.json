@@ -16,13 +16,16 @@
       "Encoder": "encoder.int8.onnx",
       "Decoder": "decoder.int8.onnx",
       "Joiner": "joiner.int8.onnx",
+      "Model": "",
       "Tokens": "tokens.txt",
+      "WhisperLanguage": "",
       "License": "CC-BY-4.0 (NVIDIA)"
     },
     "ModelDir": "C:\\m\\parakeet-v2-en",
     "VadModelPath": "C:\\m\\silero-vad\\silero_vad.onnx",
     "VadThreshold": 0.4,
     "NumThreads": 6,
+    "Live": false,
     "Output": {
       "Folder": "C:\\out",
       "FileNamePattern": "x_{mode}",

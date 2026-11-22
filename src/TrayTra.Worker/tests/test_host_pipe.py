@@ -126,3 +126,72 @@ async def _job_scenario(tmp_path):
 @pytest.mark.skipif(not HAVE_MODELS, reason="models not installed (tools/get-models.ps1)")
 def test_worker_runs_a_real_job_over_the_pipe(tmp_path):
     asyncio.run(_job_scenario(tmp_path))
+
+
+def _wav_header() -> bytes:
+    import struct
+    return (b"RIFF" + struct.pack("<I", 36) + b"WAVE" + b"fmt " +
+            struct.pack("<IHHIIHH", 16, 1, 1, 16000, 32000, 2, 16) + b"data" + struct.pack("<I", 0))
+
+
+async def _live_scenario(tmp_path, cancel: bool):
+    """A recording that is still being written: the job follows the file until finish/cancel."""
+    wav = tmp_path / "mic.wav"
+    rec = open(wav, "wb")
+    rec.write(_wav_header() + b"\0\0" * 16000)  # 1 s so far
+    rec.flush()
+
+    with open(os.path.join(os.path.dirname(__file__), "..", "..", "..", "tests", "protocol", "start-job.json"),
+              encoding="utf-8") as f:
+        msg = json.load(f)
+    job = msg["Job"]
+    job.update(Mode="Mic", Live=True, Tracks=[{"Label": "Me", "WavPath": str(wav), "Source": "Mic"}],
+               ModelDir=os.path.join(MODELS, "parakeet-v2-en"),
+               VadModelPath=os.path.join(MODELS, "silero-vad", "silero_vad.onnx"), NumThreads=2)
+    job["Output"]["Folder"] = str(tmp_path / "out")
+
+    loop = asyncio.get_running_loop()
+    name = f"TrayTra.Test.{uuid.uuid4().hex}"
+    lines: asyncio.Queue = asyncio.Queue()
+    proto = _Server(lines)
+    servers = await loop.start_serving_pipe(lambda: proto, rf"\\.\pipe\{name}")
+    proc = subprocess.Popen([sys.executable, "-m", "traytra_worker", "--pipe", name, "--idle-timeout", "0"],
+                            cwd=WORKER_DIR, env=dict(os.environ, LOCALAPPDATA=str(tmp_path)))
+    try:
+        assert (await asyncio.wait_for(lines.get(), 30))["type"] == "hello"
+        proto.transport.write((json.dumps(msg) + "\n").encode())
+        for _ in range(3):  # the "recording" goes on while the worker follows it
+            await asyncio.sleep(0.5)
+            rec.write(b"\0\0" * 16000)
+            rec.flush()
+        rec.close()  # recording stopped: file complete
+        kind = "cancel-job" if cancel else "finish-job"
+        proto.transport.write((json.dumps({"type": kind, "JobId": job["JobId"]}) + "\n").encode())
+
+        while (m := await asyncio.wait_for(lines.get(), 120))["type"] == "progress":
+            pass
+        if cancel:
+            assert m == {"type": "job-cancelled", "JobId": job["JobId"]}
+            os.remove(wav)  # the worker released the file, so the tray can delete the session
+        else:
+            assert m["type"] == "job-done", m
+            assert abs(m["Result"]["AudioSeconds"] - 4.0) < 0.01  # all audio, including what came last
+        proto.transport.write(b'{"type":"exit"}\n')
+        assert await asyncio.wait_for(loop.run_in_executor(None, proc.wait), 10) == 0
+    finally:
+        if not rec.closed:
+            rec.close()
+        if proc.poll() is None:
+            proc.kill()
+        for s in servers:
+            s.close()
+
+
+@pytest.mark.skipif(not HAVE_MODELS, reason="models not installed (tools/get-models.ps1)")
+def test_live_job_follows_the_recording_until_finish(tmp_path):
+    asyncio.run(_live_scenario(tmp_path, cancel=False))
+
+
+@pytest.mark.skipif(not HAVE_MODELS, reason="models not installed (tools/get-models.ps1)")
+def test_live_job_is_cancelled_when_the_recording_is_discarded(tmp_path):
+    asyncio.run(_live_scenario(tmp_path, cancel=True))

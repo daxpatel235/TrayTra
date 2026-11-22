@@ -33,7 +33,7 @@ public enum TrayClickAction { None, ShowMenu, OpenTranscriptsFolder, OpenLastTra
 public sealed class AppSettings
 {
     /// <summary>Current schema version. Bump when a migration is added.</summary>
-    public const int CurrentSchemaVersion = 1;
+    public const int CurrentSchemaVersion = 2;
 
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
 
@@ -42,13 +42,13 @@ public sealed class AppSettings
     public AudioSettings Audio { get; set; } = new();
     public TranscriptionSettings Transcription { get; set; } = new();
     public OutputSettings Output { get; set; } = new();
+    public NotificationSettings Notifications { get; set; } = new();
     public AdvancedSettings Advanced { get; set; } = new();
 }
 
 public sealed class GeneralSettings
 {
     public ThemePreference Theme { get; set; } = ThemePreference.FollowWindows;
-    public bool StartupNotification { get; set; } = true;
     public TrayClickAction LeftClick { get; set; } = TrayClickAction.ShowMenu;
     public TrayClickAction DoubleClick { get; set; } = TrayClickAction.OpenTranscriptsFolder;
 }
@@ -102,6 +102,12 @@ public sealed class TranscriptionSettings
     /// <summary>Silero VAD speech probability threshold (0.1–0.9). Higher = stricter.</summary>
     public double VadThreshold { get; set; } = 0.5;
 
+    /// <summary>
+    /// Load the model when a recording starts and transcribe while recording, so the transcript is
+    /// ready about a second after you stop (instead of after model load + full decoding).
+    /// </summary>
+    public bool TranscribeWhileRecording { get; set; } = true;
+
     /// <summary>Speaker label for the microphone track in Both-mode transcripts.</summary>
     public string MicLabel { get; set; } = "Me";
 
@@ -111,9 +117,15 @@ public sealed class TranscriptionSettings
     /// <summary>Seconds the worker stays alive (model loaded) after its last job.</summary>
     public int WorkerIdleTimeoutSeconds { get; set; } = 60;
 
+    /// <summary>
+    /// The CPU thread budget for transcription. Auto (0) = the PC's physical performance cores, at
+    /// most 8: measured on FLEURS, hyper-threads and efficiency cores make decoding slower, not
+    /// faster, and so does going past ~8. The worker splits the budget into parallel decoders
+    /// where that is faster (asr.decoder_layout).
+    /// </summary>
     [JsonIgnore]
     public int EffectiveCpuThreads =>
-        CpuThreads > 0 ? CpuThreads : Math.Clamp(Environment.ProcessorCount / 2, 1, 8);
+        CpuThreads > 0 ? CpuThreads : Math.Clamp(CpuInfo.PerformanceCores, 1, 8);
 }
 
 public sealed class OutputSettings
@@ -127,10 +139,65 @@ public sealed class OutputSettings
     public TimestampMode Timestamps { get; set; } = TimestampMode.Off;
     public TextLayout Layout { get; set; } = TextLayout.Paragraphs;
 
-    // After-save actions (SPEC §5).
-    public bool NotifyOnSave { get; set; } = true;
+    // After-save actions (SPEC §5). The "Transcript saved" notification is in NotificationSettings.
     public bool OpenFileAfterSave { get; set; }
     public bool CopyToClipboard { get; set; }
+}
+
+/// <summary>What a notification is about; each kind except <see cref="Always"/> can be switched off.</summary>
+public enum NotificationKind
+{
+    AppStarted,
+    RecordingStarted,
+    RecordingPaused,
+    RecordingStopped,
+    TranscriptSaved,
+    NothingSaved,
+    RecordingDiscarded,
+    ShortcutsPaused,
+    AudioDeviceChanged,
+    /// <summary>
+    /// Always shown: errors and problems (couldn't record, transcription failed, device lost…) and
+    /// replies to something the user just did (e.g. "No transcripts yet").
+    /// </summary>
+    Always,
+}
+
+/// <summary>Which events show a Windows notification. Everything is on by default.</summary>
+public sealed class NotificationSettings
+{
+    /// <summary>TrayTra started (with the shortcuts to use).</summary>
+    public bool AppStarted { get; set; } = true;
+    /// <summary>A recording started (with how to stop it).</summary>
+    public bool RecordingStarted { get; set; } = true;
+    /// <summary>A recording was paused or resumed.</summary>
+    public bool RecordingPaused { get; set; } = true;
+    /// <summary>A recording stopped (by you, after silence, or at the maximum length) and is being transcribed.</summary>
+    public bool RecordingStopped { get; set; } = true;
+    /// <summary>A transcript was saved (click the notification to open it).</summary>
+    public bool TranscriptSaved { get; set; } = true;
+    /// <summary>A recording had no speech, so nothing was saved.</summary>
+    public bool NothingSaved { get; set; } = true;
+    /// <summary>A recording was cancelled, or a push-to-talk press was too short.</summary>
+    public bool RecordingDiscarded { get; set; } = true;
+    /// <summary>All shortcuts were paused or turned back on.</summary>
+    public bool ShortcutsPaused { get; set; } = true;
+    /// <summary>The microphone or output changed during a recording, or a fallback device was used.</summary>
+    public bool AudioDeviceChanged { get; set; } = true;
+
+    public bool IsEnabled(NotificationKind kind) => kind switch
+    {
+        NotificationKind.AppStarted => AppStarted,
+        NotificationKind.RecordingStarted => RecordingStarted,
+        NotificationKind.RecordingPaused => RecordingPaused,
+        NotificationKind.RecordingStopped => RecordingStopped,
+        NotificationKind.TranscriptSaved => TranscriptSaved,
+        NotificationKind.NothingSaved => NothingSaved,
+        NotificationKind.RecordingDiscarded => RecordingDiscarded,
+        NotificationKind.ShortcutsPaused => ShortcutsPaused,
+        NotificationKind.AudioDeviceChanged => AudioDeviceChanged,
+        _ => true, // NotificationKind.Always
+    };
 }
 
 public sealed class AdvancedSettings

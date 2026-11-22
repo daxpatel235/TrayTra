@@ -53,8 +53,22 @@ def test_group_is_released_early_once_silence_is_long_enough():
     g.add_segment(S(1.0), S(1.0))  # ends at 2.0
     g.advance_to(S(2.5), speech_active=False)
     assert g.take_ready() == []  # could still merge
-    g.advance_to(S(3.1), speech_active=False)
-    assert len(g.take_ready()) == 1  # 1.1 s of silence -> released
+    g.advance_to(S(3.5), speech_active=False)
+    assert g.take_ready() == []  # past the merge gap, but the VAD may not have reported new speech yet
+    g.advance_to(S(4.1), speech_active=False)
+    assert len(g.take_ready()) == 1  # merge gap + margin of silence -> released
+
+
+def test_speech_starting_inside_the_gap_is_merged_even_if_reported_late():
+    # Live transcription checks often; the next word starts 0.7 s after the group, and the VAD
+    # reports it only once it has heard enough of it.
+    g = new()
+    g.add_segment(S(1.0), S(1.0))  # ends at 2.0
+    for t in (2.2, 2.5, 2.8, 3.0, 3.2):  # frequent checks while the VAD still says "silence"
+        g.advance_to(S(t), speech_active=False)
+    g.add_segment(S(2.7), S(1.0))  # the late-reported segment: gap 0.7 s < merge gap
+    g.finish(S(5))
+    assert len(g.take_ready()) == 1
 
 
 def test_group_is_not_released_while_the_vad_is_inside_speech():

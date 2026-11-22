@@ -1,21 +1,24 @@
 # .NET
 bin/
 obj/
-artifacts/
+/artifacts/
 TestResults/
 .vs/
 *.user
 *.suo
 *.dmp
 
-# Python
-.venv/
+# Python (worker and model-conversion environments)
+/.venv/
+/.venv-convert/
+/.venv-nemo/
+/.venv-publish/
+# Work held for a later version; never published with the current release.
+/pending/
 __pycache__/
 *.egg-info/
 .pytest_cache/
 *.spec
-build/
-dist/
 
 # Local / generated
 .claude/
@@ -23,4 +26,8 @@ dist/
 *.log
 release-notes.md
 *.sha256
+# Anchored on purpose: Windows file names are case-insensitive, and an unanchored "models/"
+# would also hide src/TrayTra.Core/Models/.
 /models/
+/build/
+/dist/

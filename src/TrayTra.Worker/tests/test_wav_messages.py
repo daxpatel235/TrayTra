@@ -76,6 +76,41 @@ def test_resampler_removes_frequencies_above_the_new_nyquist():
     assert np.sqrt(np.mean(y[200:-200] ** 2)) < 0.05
 
 
+def _header(data_size: int = 0) -> bytes:
+    # 16 kHz mono 16-bit PCM, data size as a recorder leaves it before its first header refresh.
+    return (b"RIFF" + struct.pack("<I", 36 + data_size) + b"WAVE" + b"fmt " +
+            struct.pack("<IHHIIHH", 16, 1, 1, 16000, 32000, 2, 16) + b"data" + struct.pack("<I", data_size))
+
+
+def test_live_source_follows_a_file_that_is_still_being_written(tmp_path):
+    p = tmp_path / "rec.wav"
+    with open(p, "wb") as w:
+        w.write(_header())
+        w.write(np.full(8000, 1000, "<i2").tobytes())  # 0.5 s
+        w.flush()
+        src = WavSource(str(p), live=True)
+        first = src.read()
+        assert len(first) == 8000
+        assert src.read().size == 0  # caught up: nothing new yet
+
+        w.write(np.full(16000 * 3, 2000, "<i2").tobytes())  # 3 more seconds arrive
+        w.flush()
+        got = [src.read() for _ in range(4)]
+        assert [len(g) for g in got] == [16000, 16000, 16000, 0]  # 1 s chunks, then caught up
+        assert abs(got[0][0] - 2000 / 32768) < 1e-6
+        assert src.duration_seconds == 3.5
+        src.close()
+
+
+def test_non_live_source_trusts_a_valid_header(tmp_path):
+    p = tmp_path / "a.wav"
+    _write_wav(p, np.zeros(16000, dtype=np.float32))
+    with open(p, "ab") as f:
+        f.write(b"LIST" + struct.pack("<I", 4) + b"INFO")  # trailing metadata chunk is not audio
+    with WavSource(str(p)) as src:
+        assert src.frames == 16000
+
+
 # ---- pipe messages ------------------------------------------------------------------------------
 
 JOB = {
@@ -114,6 +149,15 @@ def test_parses_a_start_job_message_written_by_the_tray():
 def test_parses_exit_and_unknown():
     assert isinstance(messages.parse('{"type":"exit"}'), Exit)
     assert isinstance(messages.parse('{"type":"future-thing","X":1}'), Unknown)
+
+
+def test_live_flag_and_finish_cancel_messages():
+    live = dict(JOB, Job=dict(JOB["Job"], Live=True))
+    assert messages.parse(json.dumps(live)).job.live is True
+    assert messages.parse(json.dumps(JOB)).job.live is False  # older trays don't send Live
+    assert messages.parse('{"type":"finish-job","JobId":"j1"}') == messages.FinishJob("j1")
+    assert messages.parse('{"type":"cancel-job","JobId":"j1"}') == messages.CancelJob("j1")
+    assert json.loads(messages.job_cancelled("j1")) == {"type": "job-cancelled", "JobId": "j1"}
 
 
 def test_outgoing_messages_put_type_first_and_end_with_newline():

@@ -59,16 +59,22 @@ public readonly record struct KeyGesture(KeyModifiers Modifiers, int VirtualKey)
         return true;
     }
 
-    public override string ToString()
+    public override string ToString() => string.Join('+', [.. ModifierNames(Modifiers), KeyName(VirtualKey)]);
+
+    /// <summary>"Ctrl", "Alt", "Shift", "Win" for the set flags, in that order.</summary>
+    public static IEnumerable<string> ModifierNames(KeyModifiers modifiers)
     {
-        var parts = new List<string>(5);
-        if (Modifiers.HasFlag(KeyModifiers.Ctrl)) parts.Add("Ctrl");
-        if (Modifiers.HasFlag(KeyModifiers.Alt)) parts.Add("Alt");
-        if (Modifiers.HasFlag(KeyModifiers.Shift)) parts.Add("Shift");
-        if (Modifiers.HasFlag(KeyModifiers.Win)) parts.Add("Win");
-        parts.Add(VkToName.TryGetValue(VirtualKey, out var n) ? n : $"0x{VirtualKey:X2}");
-        return string.Join('+', parts);
+        if (modifiers.HasFlag(KeyModifiers.Ctrl)) yield return "Ctrl";
+        if (modifiers.HasFlag(KeyModifiers.Alt)) yield return "Alt";
+        if (modifiers.HasFlag(KeyModifiers.Shift)) yield return "Shift";
+        if (modifiers.HasFlag(KeyModifiers.Win)) yield return "Win";
     }
+
+    /// <summary>Display name of a virtual key ("M", "F12", "Space"…), or "0xNN" for keys TrayTra can't use.</summary>
+    public static string KeyName(int virtualKey) => VkToName.TryGetValue(virtualKey, out var n) ? n : $"0x{virtualKey:X2}";
+
+    /// <summary>True for keys that can be the main key of a shortcut.</summary>
+    public static bool IsSupportedKey(int virtualKey) => VkToName.ContainsKey(virtualKey);
 
     private static Dictionary<string, int> BuildNameTable()
     {

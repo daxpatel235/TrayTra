@@ -31,10 +31,16 @@ class WavFormatError(ValueError):
 
 
 class WavSource:
-    """Reads a WAV file as 16 kHz mono float32 in chunks of about ``chunk_seconds``."""
+    """Reads a WAV file as 16 kHz mono float32 in chunks of about ``chunk_seconds``.
 
-    def __init__(self, path: str, chunk_seconds: float = 1.0):
+    ``live=True`` follows a file that is still being recorded: the audio data is taken to run to the
+    current end of the file (the header sizes lag behind while recording), and :meth:`read` returns
+    whatever new audio has arrived since the last call.
+    """
+
+    def __init__(self, path: str, chunk_seconds: float = 1.0, live: bool = False):
         self.path = path
+        self.live = live
         self._f: BinaryIO = open(path, "rb")
         try:
             self._parse_header()
@@ -43,6 +49,8 @@ class WavSource:
             raise
         self._chunk_frames = max(1, int(self.sample_rate * chunk_seconds))
         self._resampler = None if self.sample_rate == TARGET_RATE else Resampler(self.sample_rate, TARGET_RATE)
+        self._pos = 0  # frames read so far
+        self._flushed = False
 
     # -- header ----------------------------------------------------------------------------------
 
@@ -73,7 +81,8 @@ class WavSource:
                 start = f.tell()
                 remaining = file_size - start
                 # A crashed recorder leaves 0 (or a stale value) here; trust the file length then.
-                if size == 0 or size == 0xFFFFFFFF or size > remaining:
+                # A file being recorded always runs to the end of the file.
+                if self.live or size == 0 or size == 0xFFFFFFFF or size > remaining:
                     size = remaining
                 self._data_start = start
                 self._data_size = size
@@ -93,9 +102,17 @@ class WavSource:
 
         self.format_tag, self.channels, self.sample_rate, self.bits = tag, channels, rate, bits
         self._frame_bytes = channels * bits // 8
-        self.frames = self._data_size // self._frame_bytes
+        self._frames = self._data_size // self._frame_bytes
 
     # -- reading ---------------------------------------------------------------------------------
+
+    @property
+    def frames(self) -> int:
+        """Frames in the file now (grows while a live file is being recorded)."""
+        if self.live:
+            size = os.fstat(self._f.fileno()).st_size
+            self._frames = max(self._frames, (size - self._data_start) // self._frame_bytes)
+        return self._frames
 
     @property
     def duration_seconds(self) -> float:
@@ -106,25 +123,43 @@ class WavSource:
         """Length in 16 kHz samples."""
         return int(round(self.frames * TARGET_RATE / self.sample_rate))
 
+    @property
+    def position_samples(self) -> int:
+        """16 kHz samples read so far."""
+        return int(round(self._pos * TARGET_RATE / self.sample_rate))
+
+    def read(self) -> np.ndarray:
+        """Next chunk of new audio (up to ``chunk_seconds``), or an empty array if none has arrived."""
+        n = min(self.frames - self._pos, self._chunk_frames)
+        if n <= 0:
+            return np.zeros(0, dtype=np.float32)
+        self._f.seek(self._data_start + self._pos * self._frame_bytes)
+        raw = self._f.read(n * self._frame_bytes)
+        n = len(raw) // self._frame_bytes
+        if n == 0:
+            if not self.live:
+                self._frames = self._pos  # file shorter than its header said: stop here
+            return np.zeros(0, dtype=np.float32)
+        self._pos += n
+        mono = self._decode(raw[: n * self._frame_bytes])
+        return self._resampler.process(mono) if self._resampler is not None else mono
+
+    def finish(self) -> np.ndarray:
+        """Call once at the very end: returns the resampler's delayed tail (if any)."""
+        if self._resampler is None or self._flushed:
+            return np.zeros(0, dtype=np.float32)
+        self._flushed = True
+        return self._resampler.flush()
+
     def chunks(self) -> Iterator[np.ndarray]:
-        self._f.seek(self._data_start)
-        left = self.frames
-        while left > 0:
-            n = min(left, self._chunk_frames)
-            raw = self._f.read(n * self._frame_bytes)
-            n = len(raw) // self._frame_bytes
-            if n == 0:
-                break
-            left -= n
-            mono = self._decode(raw[: n * self._frame_bytes])
-            if self._resampler is not None:
-                mono = self._resampler.process(mono)
-            if mono.size:
-                yield mono
-        if self._resampler is not None:
-            tail = self._resampler.flush()
-            if tail.size:
-                yield tail
+        """All audio from the start (non-live use)."""
+        self._pos = 0
+        while (chunk := self.read()).size or self._pos < self.frames:
+            if chunk.size:
+                yield chunk
+        tail = self.finish()
+        if tail.size:
+            yield tail
 
     def _decode(self, raw: bytes) -> np.ndarray:
         if self.format_tag == _WAVE_FORMAT_IEEE_FLOAT:
@@ -206,3 +241,5 @@ class Resampler:
         self._buf = self._buf[drop:]
         self._offset += drop
         return out.astype(np.float32)
+
+

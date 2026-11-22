@@ -15,7 +15,7 @@ public class IpcTests
         StartedAt = new DateTimeOffset(2026, 11, 20, 21, 45, 3, TimeSpan.FromHours(5.5)),
         Tracks = new[] { new AudioTrack("Me", @"C:\temp\mic.wav") },
         Language = TranscriptLanguage.English,
-        Model = BuiltInModels.ParakeetV2English,
+        Model = ModelCatalog.BuiltIn.Find("parakeet-v2-en")!.ToSpec(),
         ModelDir = @"C:\ProgramData\TrayTra\models\parakeet-v2-en",
         VadModelPath = @"C:\ProgramData\TrayTra\models\silero-vad\silero_vad.onnx",
         NumThreads = 6,

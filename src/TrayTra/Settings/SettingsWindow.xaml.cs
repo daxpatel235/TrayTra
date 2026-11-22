@@ -29,6 +29,11 @@ internal interface ISettingsHost
     void SuspendShortcuts(bool suspended);
     /// <summary>Folder of the recording currently in progress (must not be deleted), or null.</summary>
     string? ActiveRecordingDir { get; }
+    /// <summary>Folders of unfinished recordings that are safe to delete: not the active recording and
+    /// not queued or being transcribed (the same list as the tray's Unfinished Recordings).</summary>
+    IReadOnlyList<string> UnfinishedRecordingDirs();
+    /// <summary>Installed models and downloads (owned by the app, so downloads outlive the window).</summary>
+    Core.Models.ModelManager Models { get; }
 }
 
 /// <summary>
@@ -41,6 +46,7 @@ internal sealed partial class SettingsWindow : Window
     private readonly ISettingsHost _host;
     private readonly Dictionary<string, FrameworkElement> _pages;
     private AppSettings _edit;
+    private AppSettings _opened; // what _edit started as: Save applies only the differences (SettingsMerge)
 
     public SettingsWindow(ISettingsHost host, string? page = null)
     {
@@ -58,11 +64,14 @@ internal sealed partial class SettingsWindow : Window
         foreach (var box in ShortcutBoxes())
         {
             box.RecordingChanged += _host.SuspendShortcuts;
-            box.TextChanged += (_, _) => ShowShortcutProblems(LocalShortcutProblems());
+            box.GestureChanged += () => ShowShortcutProblems(LocalShortcutProblems());
+            box.Hint += text => ShortcutHint.Text = text ?? "";
         }
 
         _edit = _host.GetSettingsCopy();
+        _opened = SettingsStore.Clone(_edit);
         LoadFromSettings();
+        _host.Models.Changed += OnModelsChanged;
         ShowPage(page ?? "General");
     }
 
@@ -116,13 +125,7 @@ internal sealed partial class SettingsWindow : Window
         };
         MicBehaviorCombo.ItemsSource = DeviceBehaviorCombo.ItemsSource = BothBehaviorCombo.ItemsSource = behaviors;
 
-        LanguageCombo.ItemsSource = new[]
-        {
-            new Choice(TranscriptLanguage.English, "English"),
-            new Choice(TranscriptLanguage.Hindi, "Hindi  (Phase 4)", Enabled: false),
-            new Choice(TranscriptLanguage.Hinglish, "Hinglish  (Phase 4)", Enabled: false),
-            new Choice(TranscriptLanguage.Auto, "Auto-detect  (Phase 4)", Enabled: false),
-        };
+        FillLanguageChoices();
         LayoutCombo.ItemsSource = new[]
         {
             new Choice(TextLayout.Paragraphs, "Paragraphs"),
@@ -205,7 +208,12 @@ internal sealed partial class SettingsWindow : Window
             return false;
         }
 
-        var problems = _host.ApplySettings(SettingsStore.Clone(_edit));
+        // Only what was changed here goes on top of the live settings: changes made from the tray
+        // menu or a shortcut (e.g. pausing all shortcuts) while this window was open are kept.
+        var merged = SettingsMerge.ApplyChanges(_opened, _edit, _host.GetSettingsCopy());
+        var problems = _host.ApplySettings(SettingsStore.Clone(merged));
+        _edit = merged;
+        _opened = SettingsStore.Clone(merged);
         LoadFromSettings(); // show normalized values
         ShowShortcutProblems(problems);
         StatusText.Text = problems.Count == 0 ? "Settings saved." : "Saved, but check the Shortcuts tab.";
@@ -225,6 +233,7 @@ internal sealed partial class SettingsWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         _host.SuspendShortcuts(false); // in case a key box still had focus
+        _host.Models.Changed -= OnModelsChanged; // downloads keep running in the app
         base.OnClosed(e);
     }
 
@@ -245,7 +254,7 @@ internal sealed partial class SettingsWindow : Window
         var seen = new Dictionary<KeyGesture, string>();
         foreach (var box in ShortcutBoxes())
         {
-            if (string.IsNullOrWhiteSpace(box.Text) || !KeyGesture.TryParse(box.Text, out var g))
+            if (string.IsNullOrWhiteSpace(box.Gesture) || !KeyGesture.TryParse(box.Gesture, out var g))
                 continue;
             if (seen.TryGetValue(g.Value, out var other))
                 problems.Add($"{g} is used for both \"{other}\" and \"{names[box]}\".");
@@ -264,6 +273,24 @@ internal sealed partial class SettingsWindow : Window
         _edit.Shortcuts = new ShortcutSettings { AllPaused = paused };
         RebindData();
         StatusText.Text = "Shortcuts reset. Click Save or Apply to use them.";
+    }
+
+    // ───────────────────────────── Notifications tab ─────────────────────────────
+
+    private void AllNotifications_Click(object sender, RoutedEventArgs e)
+    {
+        bool on = (string?)((FrameworkElement)sender).Tag == "on";
+        _edit.Notifications = on
+            ? new NotificationSettings()
+            : new NotificationSettings
+            {
+                AppStarted = false, RecordingStarted = false, RecordingPaused = false, RecordingStopped = false,
+                TranscriptSaved = false, NothingSaved = false, RecordingDiscarded = false, ShortcutsPaused = false,
+                AudioDeviceChanged = false,
+            };
+        RebindData();
+        StatusText.Text = (on ? "All notifications on." : "All notifications off (errors are still shown).") +
+                          " Click Save or Apply to use them.";
     }
 
     // ───────────────────────────── Output tab ─────────────────────────────
@@ -294,27 +321,123 @@ internal sealed partial class SettingsWindow : Window
 
     // ───────────────────────────── Models tab ─────────────────────────────
 
-    private void RefreshModels()
+    private bool _modelsRefreshQueued;
+
+    /// <summary>Model state changed (pool thread): rebuild the list once on the UI thread.</summary>
+    private void OnModelsChanged(string _)
     {
-        ModelList.Children.Clear();
-        string root = _host.Paths.ModelsRoot;
-        var parakeet = BuiltInModels.ParakeetV2English;
-        AddModelRow(parakeet.DisplayName + " (English)", parakeet.License,
-            BuiltInModels.IsInstalled(root, parakeet), BuiltInModels.ModelDir(root, parakeet), isDefault: true);
-        AddModelRow("Silero VAD (speech detection)", "MIT",
-            File.Exists(BuiltInModels.VadPath(root)), Path.GetDirectoryName(BuiltInModels.VadPath(root))!, isDefault: false);
-        foreach (var later in new[] { "Hindi", "Hinglish", "Whisper turbo (Auto-detect)", "Speaker labels" })
-            ModelList.Children.Add(new TextBlock { Text = $"{later} — available in a later phase", Opacity = 0.6, Margin = new Thickness(0, 4, 0, 4) });
+        if (_modelsRefreshQueued)
+            return;
+        _modelsRefreshQueued = true;
+        Dispatcher.BeginInvoke(() =>
+        {
+            _modelsRefreshQueued = false;
+            RefreshModels();
+        });
     }
 
-    private void AddModelRow(string name, string license, bool installed, string dir, bool isDefault)
+    /// <summary>Languages with an installed model can be chosen; the others say how to get one.</summary>
+    private void FillLanguageChoices()
     {
-        long bytes = Directory.Exists(dir) ? new DirectoryInfo(dir).EnumerateFiles("*", SearchOption.AllDirectories).Sum(f => f.Length) : 0;
-        string status = installed ? $"Installed · {bytes / 1024.0 / 1024.0:N0} MB" : "Not installed";
-        var row = new StackPanel { Margin = new Thickness(0, 4, 0, 6) };
-        row.Children.Add(new TextBlock { Text = name + (isDefault ? "  ·  default" : ""), FontWeight = FontWeights.SemiBold });
-        row.Children.Add(new TextBlock { Text = $"{status}  ·  {license}", Opacity = 0.75 });
-        ModelList.Children.Add(row);
+        var store = _host.Models.Store;
+        var selected = LanguageCombo.SelectedValue;
+        LanguageCombo.ItemsSource = new[] { TranscriptLanguage.English, TranscriptLanguage.Hindi, TranscriptLanguage.Hinglish, TranscriptLanguage.Auto }
+            .Select(lang =>
+            {
+                if (store.InstalledFor(lang) is { } model)
+                    return new Choice(lang, LanguageNames.ModelChoice(lang, model));
+                var listed = store.Catalog.ForLanguage(lang).FirstOrDefault();
+                bool downloadable = store.Catalog.ForLanguage(lang).Any(m => m.IsAvailable);
+                return new Choice(lang, $"{LanguageNames.ModelChoice(lang, listed)}  ·  {(downloadable ? "download it in Models" : "coming soon")}", Enabled: false);
+            })
+            .ToArray();
+        LanguageCombo.SelectedValue = selected ?? _edit?.Transcription.Language;
+    }
+
+    private void RefreshModels()
+    {
+        FillLanguageChoices();
+        ModelList.Children.Clear();
+        foreach (var state in _host.Models.All())
+            ModelList.Children.Add(BuildModelRow(state));
+        ModelList.Children.Add(new TextBlock
+        {
+            Text = "Coming later: speaker labels (diarization) models.",
+            Style = (Style)FindResource("Hint"),
+            Margin = new Thickness(0, 6, 0, 0),
+        });
+    }
+
+    private FrameworkElement BuildModelRow(ModelState state)
+    {
+        var m = state.Model;
+        string languages = m.Languages.Count > 0 ? string.Join(", ", m.Languages.Select(LanguageNames.Describe)) : "All languages";
+        string size = $"{m.DownloadSize / 1048576.0:N0} MB";
+        string status = state.Status switch
+        {
+            ModelStatus.Installed => $"Installed · {state.InstalledBytes / 1048576.0:N0} MB",
+            ModelStatus.Downloading => $"Downloading… {state.Progress:P0} of {size}",
+            ModelStatus.NotInstalled => $"Not installed · {size} download",
+            _ => "Coming soon",
+        };
+
+        var text = new StackPanel();
+        text.Children.Add(new TextBlock { Text = $"{m.DisplayName}  ·  {languages}", FontWeight = FontWeights.SemiBold });
+        if (m.Description.Length > 0)
+            text.Children.Add(new TextBlock { Text = m.Description, TextWrapping = TextWrapping.Wrap, Opacity = 0.85 });
+        text.Children.Add(new TextBlock { Text = $"{status}  ·  {m.License} ({m.Credit})", Opacity = 0.7 });
+        if (state.Status == ModelStatus.Downloading)
+            text.Children.Add(new ProgressBar { Value = state.Progress * 100, Maximum = 100, Height = 4, Margin = new Thickness(0, 6, 0, 0) });
+
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        switch (state.Status)
+        {
+            case ModelStatus.NotInstalled:
+                buttons.Children.Add(ModelButton("Download", () => _host.Models.Download(m)));
+                break;
+            case ModelStatus.Downloading:
+                buttons.Children.Add(ModelButton("Cancel", () => _host.Models.Cancel(m)));
+                break;
+            case ModelStatus.Installed when !m.Required:
+                buttons.Children.Add(ModelButton("Remove", () => RemoveModel(m)));
+                break;
+        }
+
+        var row = new Grid { Margin = new Thickness(0, 6, 0, 8) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(buttons, 1);
+        buttons.Margin = new Thickness(12, 0, 0, 0);
+        row.Children.Add(text);
+        row.Children.Add(buttons);
+        return row;
+    }
+
+    private static Button ModelButton(string label, Action onClick)
+    {
+        var b = new Button { Content = label, MinWidth = 90 };
+        b.Click += (_, _) => onClick();
+        return b;
+    }
+
+    private void RemoveModel(CatalogModel m)
+    {
+        var langs = m.Languages.Select(LanguageNames.Describe).ToList();
+        if (MessageBox.Show(this, $"Remove {m.DisplayName}? You can download it again later." +
+                (langs.Count > 0 ? $"\n\n{string.Join(", ", langs)} can't be transcribed until a model for it is installed." : ""),
+                "TrayTra", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+            return;
+        try
+        {
+            _host.Models.Delete(m);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Warning(ex, "Could not remove model {Id}", m.Id);
+            MessageBox.Show(this, $"{m.DisplayName} couldn't be removed: {ex.Message}\n\nIf a transcription is running, try again when it has finished.",
+                "TrayTra", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        RefreshModels();
     }
 
     private void OpenModelsFolder_Click(object sender, RoutedEventArgs e) => Shell.OpenFolder(_host.Paths.ModelsRoot);
@@ -323,16 +446,8 @@ internal sealed partial class SettingsWindow : Window
 
     private void OpenLogs_Click(object sender, RoutedEventArgs e) => Shell.OpenFolder(_host.Paths.LogsDir);
 
-    private List<string> UnfinishedRecordingDirs()
-    {
-        string temp = _host.Paths.RecordingTempDir;
-        if (!Directory.Exists(temp))
-            return new();
-        string? active = _host.ActiveRecordingDir;
-        return Directory.GetDirectories(temp)
-            .Where(d => !string.Equals(d, active, StringComparison.OrdinalIgnoreCase))
-            .ToList();
-    }
+    // Never the active recording or one that is queued / being transcribed.
+    private IReadOnlyList<string> UnfinishedRecordingDirs() => _host.UnfinishedRecordingDirs();
 
     private void RefreshTempSummary()
     {

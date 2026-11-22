@@ -3,9 +3,10 @@
     TrayTra.Worker.exe --pipe <name> [--idle-timeout 60] [--log-level Information]
         Normal mode: started by TrayTra.exe.
 
-    TrayTra.Worker.exe --transcribe <file.wav> [--out folder] [--threads 4] [--vad-threshold 0.5]
-                       [--models C:\\ProgramData\\TrayTra\\models]
-        Diagnostic: transcribe one WAV with Parakeet v2 (English) without the tray app.
+    TrayTra.Worker.exe --transcribe <file.wav> [--model parakeet-v2-en] [--out folder] [--threads 4]
+                       [--vad-threshold 0.5] [--models <models folder>]
+        Diagnostic: transcribe one WAV without the tray app. --model is one of CLI_MODELS
+        (default: Parakeet v2, English).
 """
 
 from __future__ import annotations
@@ -22,14 +23,27 @@ log = logging.getLogger("traytra_worker")
 
 
 def _set_low_priority() -> None:
-    """Transcription is background work: never compete with what the user is doing."""
-    if sys.platform != "win32":
-        return
-    import ctypes
+    """Transcription is background work: never compete with what the user is doing. With a lower
+    priority the worker still gets every idle core, and the OS hands the CPU to the user's apps first.
+    Recording runs in the tray app at normal priority, so audio is never affected."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            from ctypes import wintypes
 
-    BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
-    kernel32 = ctypes.windll.kernel32
-    kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS)
+            BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            # Types must be declared: by default ctypes truncates the pseudo-handle -1 to a 32-bit int
+            # and SetPriorityClass then fails with ERROR_INVALID_HANDLE, silently.
+            kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+            kernel32.SetPriorityClass.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+            kernel32.SetPriorityClass.restype = wintypes.BOOL
+            if not kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS):
+                log.warning("Could not lower the worker's priority (Windows error %d)", ctypes.get_last_error())
+        else:
+            os.nice(10)  # macOS / Linux: the same idea (0 = normal, 19 = lowest)
+    except OSError:
+        log.warning("Could not lower the worker's priority", exc_info=True)
 
 
 def _offline_guard() -> None:
@@ -38,6 +52,32 @@ def _offline_guard() -> None:
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
+
+
+def default_models_dir() -> str:
+    """Same folders as AppPaths.DefaultModelsRoot in TrayTra.Core."""
+    if sys.platform == "win32":
+        return os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), "TrayTra", "models")
+    if sys.platform == "darwin":
+        return os.path.expanduser("~/Library/Application Support/TrayTra/models")
+    return os.path.join(os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share")), "TrayTra", "models")
+
+
+# Models the diagnostic command line can use: (language, kind, file roles, Whisper language).
+# Mirrors src/TrayTra.Core/Models/models.json (test_cli_models_match_the_catalog keeps them in sync).
+CLI_MODELS: dict[str, dict] = {
+    "parakeet-v2-en": dict(name="Parakeet v2", language="English", kind="NemoTransducer",
+                           encoder="encoder.int8.onnx", decoder="decoder.int8.onnx", joiner="joiner.int8.onnx",
+                           tokens="tokens.txt"),
+    "indicconformer-hi": dict(name="IndicConformer Hindi", language="Hindi", kind="NemoCtc",
+                              model="model.int8.onnx", tokens="tokens.txt"),
+    "hinglish-apex": dict(name="Hinglish Apex", language="Hinglish", kind="Whisper",
+                          encoder="encoder.int8.onnx", decoder="decoder.int8.onnx", tokens="tokens.txt",
+                          whisper_language="en"),
+    "whisper-turbo": dict(name="Whisper turbo", language="Auto", kind="Whisper",
+                          encoder="turbo-encoder.int8.onnx", decoder="turbo-decoder.int8.onnx",
+                          tokens="turbo-tokens.txt", whisper_language=""),
+}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -49,13 +89,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out")
     p.add_argument("--threads", type=int, default=max(1, min(8, (os.cpu_count() or 2) // 2)))
     p.add_argument("--vad-threshold", type=float, default=0.5)
-    p.add_argument("--models", default=os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), "TrayTra", "models"))
+    p.add_argument("--model", choices=sorted(CLI_MODELS), default="parakeet-v2-en")
+    p.add_argument("--models", default=default_models_dir())
     p.add_argument("--version", action="version", version=__version__)
     args = p.parse_args(argv)
 
     _offline_guard()
-    _set_low_priority()
     logsetup.initialize(args.log_level)
+    _set_low_priority()
 
     try:
         if args.pipe:
@@ -80,16 +121,17 @@ def _transcribe_cli(args) -> int:
 
     wav = os.path.abspath(args.transcribe)
     out = os.path.abspath(args.out or os.path.dirname(wav))
+    m = CLI_MODELS[args.model]
     job = TranscriptionJob(
         job_id="cli",
         mode="Mic",
         started_at=datetime.now().astimezone(),
         tracks=[AudioTrack("Me", wav)],
-        language="English",
-        model=ModelSpec("parakeet-v2-en", "Parakeet v2", "NemoTransducer",
-                        "encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt",
-                        "CC-BY-4.0 (NVIDIA)"),
-        model_dir=os.path.join(args.models, "parakeet-v2-en"),
+        language=m["language"],
+        model=ModelSpec(args.model, m["name"], m["kind"], m.get("encoder", ""), m.get("decoder", ""),
+                        m.get("joiner", ""), m["tokens"], "", model=m.get("model", ""),
+                        whisper_language=m.get("whisper_language", "")),
+        model_dir=os.path.join(args.models, args.model),
         vad_model_path=os.path.join(args.models, "silero-vad", "silero_vad.onnx"),
         vad_threshold=args.vad_threshold,
         num_threads=args.threads,

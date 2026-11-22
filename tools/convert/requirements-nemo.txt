@@ -1,0 +1,18 @@
+# Tools for tools/convert/convert_hindi.py (NeMo checkpoints), in their own environment. NeMo pulls in
+# dozens of unpinned dependencies, so install with a date cutoff to get the versions of NeMo 2.0.0's
+# time (newer ones need NumPy 2 or have removed what NeMo uses):
+#
+#   py -3.12 -m venv .venv-nemo
+#   .venv-nemo\Scripts\python.exe -m pip install --upgrade pip
+#   .venv-nemo\Scripts\python.exe -m pip install --no-deps --only-binary :all: texterrors==1.1.9
+#   .venv-nemo\Scripts\python.exe -m pip install --uploaded-prior-to 2024-12-15 -r tools\convert\requirements-nemo.txt
+#
+# (pip 26 or later; on Windows the PyPI torch wheel is the CPU build.) texterrors is a scoring library
+# NeMo imports but the conversion never uses; its 2024 releases have no Windows wheel and would
+# need a C++ compiler, so a newer wheel is installed first.
+torch==2.5.1
+numpy==1.26.4
+huggingface-hub==0.26.5
+onnx==1.17.0
+onnxruntime==1.20.1
+nemo_toolkit[asr]==2.0.0

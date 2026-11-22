@@ -7,4 +7,4 @@ Privacy: this process never opens a network connection. It only reads WAV files 
 files and writes transcripts.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

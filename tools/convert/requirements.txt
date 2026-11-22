@@ -1,0 +1,13 @@
+# One-time model conversion tools (SPEC §4), installed into .venv-convert by tools/convert/setup-convert.ps1.
+# Pinned to versions that match sherpa-onnx v2.0.2's export scripts (TorchScript-based ONNX export,
+# opset 17). Not part of the app or its worker.
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.5.1+cpu
+numpy==1.26.4
+openai-whisper==20250625
+transformers==4.46.3
+huggingface-hub==0.26.5
+safetensors==0.4.5
+onnx==1.17.0
+onnxruntime==1.20.1
+tqdm==4.67.1

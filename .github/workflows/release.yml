@@ -148,7 +148,7 @@ jobs:
             "| Windows 11 on ARM, e.g. Snapdragon (ARM64) | **TrayTra-Setup-$v-arm64.exe** |",
             '',
             'Not sure which one? *Settings* > *System* > *About* > *System type* says "x64-based processor" or "ARM-based processor".',
-            'Setup downloads the English speech model (about 465 MB).',
+            'During setup you choose which speech models to download (English is about 630 MB); more can be added later in Settings > Models.',
             'Windows may show "Windows protected your PC" because the setup is not code-signed yet: choose *More info* then *Run anyway*.',
             '', '### SHA-256', '',
             "- ``TrayTra-Setup-$v-x64.exe``: ``$($hashes['x64'])``",

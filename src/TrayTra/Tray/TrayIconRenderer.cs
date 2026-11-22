@@ -9,11 +9,12 @@ namespace TrayTra.Tray;
 internal enum TrayVisual { Idle, Mic, Device, Both, Transcribing }
 
 /// <summary>
-/// Draws the tray icons at the exact small-icon size for the current DPI (crisp, no scaling blur).
-/// Every state shows the TrayTra logo, two interlocked "T"s on a rounded tile (same geometry as
-/// tools\make-icons.ps1): idle is the normal logo (blue letters on white; on light taskbars the tile
-/// gets a faint blue edge), and the other states colour the tile with white letters. Icons are cached
-/// for the app's lifetime.
+/// Draws the tray icons at the exact small-icon size for the current DPI. Every state shows the
+/// TrayTra logo with the same rules as tools\make-icons.ps1 (keep the two in sync): letter edges lie
+/// exactly on the pixel grid so the icon is sharp; 16-40 px show two filled Ts stepped diagonally,
+/// 41-63 px filled interlocked Ts, 64 px and up interlocked Ts outlined with two lines.
+/// Idle is the normal logo (blue on white; on light taskbars the tile gets a faint blue edge); the
+/// other states colour the tile and draw the letters white. Icons are cached for the app's lifetime.
 /// </summary>
 internal static class TrayIconRenderer
 {
@@ -54,21 +55,23 @@ internal static class TrayIconRenderer
         using var bmp = new Bitmap(s, s, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
         using (var g = Graphics.FromImage(bmp))
         {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.Clear(Color.Transparent);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.Half;
 
-            float inset = Math.Max(0.5f, s * 0.03f);
-            using (var tilePath = RoundedRect(inset, inset, s - 2 * inset, s * 0.22f))
+            float inset = s <= 24 ? 0 : (float)Math.Round(s * 0.03);
+            float radius = Math.Max(2.5f, s * 0.2f);
+            using (var tilePath = RoundSquare(inset, s - 2 * inset, radius))
+            using (var brush = new SolidBrush(tile))
+                g.FillPath(brush, tilePath);
+            if (visual == TrayVisual.Idle && !dark)
             {
-                using (var brush = new SolidBrush(tile))
-                    g.FillPath(brush, tilePath);
-                if (visual == TrayVisual.Idle && !dark)
-                {
-                    using var edge = new Pen(IdleEdge, Math.Max(1f, s * 0.06f));
-                    g.DrawPath(edge, tilePath);
-                }
+                using var edgePath = RoundSquare(inset + 0.5f, s - 2 * inset - 1, Math.Max(2f, radius - 0.5f));
+                using var edge = new Pen(IdleEdge, 1f);
+                g.DrawPath(edge, edgePath);
             }
+
+            g.SmoothingMode = SmoothingMode.None; // letters: exact pixels
             DrawLetters(g, s, letters, tile);
         }
 
@@ -78,54 +81,93 @@ internal static class TrayIconRenderer
 
     private static void DrawLetters(Graphics g, int s, Color letters, Color tile)
     {
-        if (s > 32)
+        if (s >= 64)
         {
-            // High-DPI trays: the full logo, both Ts outlined with two parallel lines.
-            using var both = new GraphicsPath();
-            using (var t1 = TShape(0.16f * s, 0.20f * s, 0.46f * s, 0.50f * s, 0.12f * s))
-                both.AddPath(t1, false);
-            using (var t2 = TShape(0.38f * s, 0.32f * s, 0.46f * s, 0.50f * s, 0.12f * s))
-                both.AddPath(t2, false);
-            using var pen = new Pen(letters, Math.Max(s * 0.05f, 3.8f))
-            {
-                CompoundArray = [0f, 0.32f, 0.68f, 1f],
-                LineJoin = LineJoin.Miter,
-            };
-            g.DrawPath(pen, both);
+            int lw = Math.Max(1, R(s * 0.014)), gp = Math.Max(1, R(s * 0.016));
+            var (back, front, gap) = Interlocked(s, 2 * (2 * lw + gp) + 2);
+            FillRing(g, back, 0, lw, letters);
+            FillRing(g, back, lw + gp, 2 * lw + gp, letters);
+            FillT(g, front, -gap, tile);   // gap around the front T hides the back T there
+            FillRing(g, front, 0, lw, letters);
+            FillRing(g, front, lw + gp, 2 * lw + gp, letters);
             return;
         }
 
-        // 16-32 px: filled Ts; a thin tile-coloured gap around the front T keeps both letters readable.
-        using var back = TShape(0.08f * s, 0.12f * s, 0.54f * s, 0.60f * s, 0.18f * s);
-        using var front = TShape(0.38f * s, 0.28f * s, 0.54f * s, 0.60f * s, 0.18f * s);
-        using var fill = new SolidBrush(letters);
-        g.FillPath(fill, back);
-        using (var gap = new Pen(tile, Math.Max(1.6f, s * 0.10f)) { LineJoin = LineJoin.Miter })
-            g.DrawPath(gap, front);
-        g.FillPath(fill, front);
+        var (b, f, gp2) = s > 40 ? Interlocked(s, 2) : Stepped(s);
+        FillT(g, b, 0, letters);
+        FillT(g, f, -gp2, tile);
+        FillT(g, f, 0, letters);
     }
 
-    /// <summary>One "T": top bar (width bw, thickness st) and a centred stem, total height bh.</summary>
-    private static GraphicsPath TShape(float x, float y, float bw, float bh, float st)
+    /// <summary>One T in whole pixels: bar at (X, Y), width Bw, thickness St; centred stem; height Bh.</summary>
+    private readonly record struct TShape(int X, int Y, int Bw, int Bh, int St);
+
+    private static int R(double v) => (int)Math.Round(v);
+
+    // 16-40 px: front T just right of the back stem and just below the back bar.
+    private static (TShape Back, TShape Front, int Gap) Stepped(int s)
     {
-        float cx = x + bw / 2, hs = st / 2;
-        var p = new GraphicsPath();
-        p.AddPolygon(new PointF[]
-        {
-            new(x, y), new(x + bw, y), new(x + bw, y + st), new(cx + hs, y + st),
-            new(cx + hs, y + bh), new(cx - hs, y + bh), new(cx - hs, y + st), new(x, y + st),
-        });
-        return p;
+        int st = Math.Max(2, R(s * 0.14));
+        int bw = R(s * 0.44);
+        if ((bw - st) % 2 != 0) bw++;
+        int bh = R(s * 0.54);
+        int gap = Math.Max(1, R(s * 0.05));
+        int dx = (bw + st) / 2 + gap, dy = st + gap;
+        int x0 = (s - (dx + bw)) / 2, y0 = (s - (dy + bh)) / 2;
+        return (new TShape(x0, y0, bw, bh, st), new TShape(x0 + dx, y0 + dy, bw, bh, st), gap);
     }
 
-    private static GraphicsPath RoundedRect(float x, float y, float size, float radius)
+    // The front bar starts left of the back stem and the front stem starts right of it, each by at
+    // least the gap; the back T is taller so its stem continues below the front bar.
+    private static (TShape Back, TShape Front, int Gap) Interlocked(int s, int minSt)
+    {
+        int st = Math.Max(minSt, R(s * 0.13));
+        int gap = Math.Max(2, R(s * 0.035));
+        int bw = Math.Max(R(s * 0.58), 3 * st + 4 * gap + 2);
+        if ((bw - st) % 2 != 0) bw++;
+        int half = (bw - st) / 2;
+        int dx = R((st + gap + (half - gap)) / 2.0);
+        int dy = st + R(s * 0.11);
+        int bhFront = R(s * 0.50), bhBack = R(s * 0.66);
+        int x0 = (s - (dx + bw)) / 2, y0 = (s - Math.Max(bhBack, dy + bhFront)) / 2;
+        return (new TShape(x0, y0, bw, bhBack, st), new TShape(x0 + dx, y0 + dy, bw, bhFront, st), gap);
+    }
+
+    /// <summary>The T's outline, shrunk by d pixels on every side (negative d grows it).</summary>
+    private static Point[] Outline(TShape t, int d)
+    {
+        int x = t.X + d, y = t.Y + d, bw = t.Bw - 2 * d, bh = t.Bh - 2 * d, st = t.St - 2 * d;
+        int sx = t.X + (t.Bw - t.St) / 2 + d;
+        return
+        [
+            new(x, y), new(x + bw, y), new(x + bw, y + st), new(sx + st, y + st),
+            new(sx + st, y + bh), new(sx, y + bh), new(sx, y + st), new(x, y + st),
+        ];
+    }
+
+    private static void FillT(Graphics g, TShape t, int d, Color color)
+    {
+        using var brush = new SolidBrush(color);
+        g.FillPolygon(brush, Outline(t, d));
+    }
+
+    private static void FillRing(Graphics g, TShape t, int d0, int d1, Color color)
+    {
+        using var path = new GraphicsPath(FillMode.Alternate);
+        path.AddPolygon(Outline(t, d0));
+        path.AddPolygon(Outline(t, d1));
+        using var brush = new SolidBrush(color);
+        g.FillPath(brush, path);
+    }
+
+    private static GraphicsPath RoundSquare(float x, float size, float radius)
     {
         float d = 2 * radius;
         var p = new GraphicsPath();
-        p.AddArc(x, y, d, d, 180, 90);
-        p.AddArc(x + size - d, y, d, d, 270, 90);
-        p.AddArc(x + size - d, y + size - d, d, d, 0, 90);
-        p.AddArc(x, y + size - d, d, d, 90, 90);
+        p.AddArc(x, x, d, d, 180, 90);
+        p.AddArc(x + size - d, x, d, d, 270, 90);
+        p.AddArc(x + size - d, x + size - d, d, d, 0, 90);
+        p.AddArc(x, x + size - d, d, d, 90, 90);
         p.CloseFigure();
         return p;
     }

@@ -14,4 +14,9 @@
   <ItemGroup>
     <InternalsVisibleTo Include="TrayTra.Tests" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- The built-in model catalog (SPEC §4): ids, files, pinned URLs, sizes, SHA-256. -->
+    <EmbeddedResource Include="Models\models.json" LogicalName="TrayTra.Core.Models.models.json" />
+  </ItemGroup>
 </Project>

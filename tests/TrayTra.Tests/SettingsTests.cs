@@ -12,6 +12,27 @@ public sealed class SettingsTests : IDisposable
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
     [Fact]
+    public void Undefined_option_numbers_reset_to_their_default()
+    {
+        File.WriteAllText(File_, """{ "SchemaVersion": 2, "Transcription": { "Language": 42 }, "Shortcuts": { "MicBehavior": 9 }, "General": { "Theme": 99 } }""");
+        var s = new SettingsStore(File_).Load();
+        Assert.Equal(new TranscriptionSettings().Language, s.Transcription.Language);
+        Assert.Equal(new ShortcutSettings().MicBehavior, s.Shortcuts.MicBehavior);
+        Assert.Equal(new GeneralSettings().Theme, s.General.Theme);
+    }
+
+    [Fact]
+    public void A_locked_settings_file_gives_defaults_instead_of_crashing()
+    {
+        File.WriteAllText(File_, """{ "SchemaVersion": 2 }""");
+        using var locked = new FileStream(File_, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        var store = new SettingsStore(File_);
+        var s = store.Load();
+        Assert.NotNull(s);
+        Assert.Contains("couldn't be read", store.LastLoadError);
+    }
+
+    [Fact]
     public void Missing_file_gives_spec_defaults()
     {
         var s = new SettingsStore(File_).Load();
@@ -126,6 +147,75 @@ public sealed class SettingsTests : IDisposable
     {
         var root = new JsonObject { ["SchemaVersion"] = AppSettings.CurrentSchemaVersion };
         Assert.False(SettingsStore.Migrate(root));
+    }
+
+    [Fact]
+    public void All_notifications_are_on_by_default()
+    {
+        var n = new SettingsStore(File_).Load().Notifications;
+        foreach (var kind in Enum.GetValues<NotificationKind>())
+            Assert.True(n.IsEnabled(kind), kind.ToString());
+    }
+
+    [Fact]
+    public void Problems_are_shown_even_when_every_switch_is_off()
+    {
+        var n = new NotificationSettings
+        {
+            AppStarted = false, RecordingStarted = false, RecordingPaused = false, RecordingStopped = false,
+            TranscriptSaved = false, NothingSaved = false, RecordingDiscarded = false, ShortcutsPaused = false,
+            AudioDeviceChanged = false,
+        };
+        foreach (var kind in Enum.GetValues<NotificationKind>())
+            Assert.Equal(kind == NotificationKind.Always, n.IsEnabled(kind));
+    }
+
+    [Fact]
+    public void Notification_switches_round_trip()
+    {
+        var store = new SettingsStore(File_);
+        var s = new AppSettings();
+        s.Notifications.RecordingStarted = false;
+        s.Notifications.ShortcutsPaused = false;
+        store.Save(s);
+
+        var n = store.Load().Notifications;
+        Assert.False(n.IsEnabled(NotificationKind.RecordingStarted));
+        Assert.False(n.IsEnabled(NotificationKind.ShortcutsPaused));
+        Assert.True(n.IsEnabled(NotificationKind.RecordingStopped));
+    }
+
+    [Fact]
+    public void Version_1_notification_switches_move_to_the_notifications_section()
+    {
+        File.WriteAllText(File_, """
+            { "SchemaVersion": 1,
+              "General": { "Theme": "Dark", "StartupNotification": false },
+              "Output": { "NotifyOnSave": false, "CopyToClipboard": true } }
+            """);
+        var s = new SettingsStore(File_).Load();
+        Assert.False(s.Notifications.AppStarted);
+        Assert.False(s.Notifications.TranscriptSaved);
+        Assert.False(s.Notifications.NothingSaved);
+        Assert.True(s.Notifications.RecordingStarted); // new switches start on
+        Assert.Equal(ThemePreference.Dark, s.General.Theme);
+        Assert.True(s.Output.CopyToClipboard);
+
+        // The file is rewritten in the new layout, without the old fields.
+        var root = JsonNode.Parse(File.ReadAllText(File_))!.AsObject();
+        Assert.Equal(2, root["SchemaVersion"]!.GetValue<int>());
+        Assert.Null(root["General"]!["StartupNotification"]);
+        Assert.Null(root["Output"]!["NotifyOnSave"]);
+        Assert.False(root["Notifications"]!["AppStarted"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public void Version_1_file_without_notification_switches_keeps_them_on()
+    {
+        var root = new JsonObject { ["SchemaVersion"] = 1, ["General"] = new JsonObject { ["Theme"] = "Light" } };
+        Assert.True(SettingsStore.Migrate(root));
+        Assert.Null(root["Notifications"]);
+        Assert.Equal(2, root["SchemaVersion"]!.GetValue<int>());
     }
 
     [Fact]

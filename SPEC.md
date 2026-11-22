@@ -94,16 +94,17 @@ All models run through **sherpa-onnx** on CPU in v1. Models are stored in `C:\Pr
 
 | Language setting | Model | Approx. size | Notes |
 |---|---|---|---|
-| English | **NVIDIA Parakeet TDT 0.6B v2**, int8 (sherpa-onnx export) | ~600 MB | Default. CC-BY-4.0, so attribution is required |
-| Hindi | **AI4Bharat IndicConformer (Hindi)** (MIT) | ~150 MB | **Verify** a sherpa-onnx-compatible export exists or can be made. Fallback: a Hindi Whisper fine-tune exported to sherpa-onnx Whisper format |
-| Hinglish | **Whisper-based Hinglish fine-tune**, exported to sherpa-onnx Whisper format | depends on base | Candidates: `shunyalabs/zero-stt-hinglish` (Whisper Medium base), `Trelis/whisper-hinglish-preview` (large-v3 base). **Check licenses and accuracy, recommend one, and ask before adopting** |
-| Auto-detect | **Whisper large-v3-turbo**, int8 (sherpa-onnx format) | ~1 GB | Detects the language itself |
-| (always) | **Silero VAD** | ~2 MB | Required, installed with the app |
+| English | **NVIDIA Parakeet TDT 0.6B v2**, int8 (sherpa-onnx export) | ~630 MB | Default. CC-BY-4.0, so attribution is required |
+| Hindi | **AI4Bharat IndicConformer Hindi** (`indicconformer_stt_hi_hybrid_ctc_rnnt_large`, MIT) | ~138 MB | The official checkpoint (22-language multisoftmax model): its CTC branch with only Hindi's output block, rebuilt as a standard NeMo CTC model by `tools/convert/convert_hindi.py` (sherpa-onnx NeMo CTC; subsampling 4). Hosted at `daxpatel235/sherpa-onnx-indicconformer-hi-ctc-int8` |
+| Hinglish | **Oriserve Whisper-Hindi2Hinglish-Apex** (large-v3-turbo fine-tune, Apache-2.0) | ~1 GB | Best accuracy of the candidates checked (FLEURS WER 29.8 vs 50.8 for Whisper large-v3). Writes Roman script. Converted with `tools/convert/convert_hinglish.py`; hosted at `daxpatel235/sherpa-onnx-whisper-hindi2hinglish-apex-int8`. Answers "nan" for unclear audio; the worker drops such segments |
+| Auto-detect | **Whisper large-v3-turbo**, int8 (official sherpa-onnx export) | ~990 MB | Detects the language itself. Weaker on Hindi than the Hindi model (repetition loops seen in tests) |
+| (always) | **Silero VAD** | ~1 MB | Required, installed with the app |
 | (optional) | Speaker diarization models (segmentation + embedding) | ~40 MB | For `[Speaker 1]`, `[Speaker 2]` |
 
 Requirements:
-- A **model catalog** (`models.json`, versioned, hosted with the releases) lists each model's id, language, files, URLs, sizes, and **SHA-256**.
-- Provide the **one-time conversion scripts** (Python, run on the dev machine) for any model that needs exporting to sherpa-onnx format. Converted models are hosted on the project's GitHub Releases as a mirror.
+- A **model catalog** (`models.json`, versioned, built into the app) lists each model's id, languages, files, pinned URLs, sizes, and **SHA-256**. The in-app model manager (Settings → Models) downloads (with resume), verifies, installs and removes models, on every OS.
+- Provide the **one-time conversion scripts** (Python, run on the dev machine; `tools/convert/`) for any model that needs exporting to sherpa-onnx format. Converted models are hosted on the owner's Hugging Face account (`tools/convert/publish_hf.py`: resumable upload, then every file is checked anonymously at its pinned URL).
+- Model folders: Windows `C:\ProgramData\TrayTra\models\` (shared, users may modify); macOS `~/Library/Application Support/TrayTra/models/`; Linux `~/.local/share/TrayTra/models/`.
 - Long audio: segment with Silero VAD, transcribe segments, and keep accurate timestamps.
 
 ### Hinglish output script (setting)
@@ -222,7 +223,7 @@ TrayTra\
 
 ## 9. Installer (Inno Setup)
 
-- Online installer `TrayTra-Setup.exe`. Pages: Welcome → License → Install location → **Choose models** (checkboxes with sizes, English pre-checked) → Options (start with Windows, desktop shortcut) → **Download with progress**, SHA-256 verify, retry on failure → Finish (launch TrayTra).
+- Online installer `TrayTra-Setup.exe`. Pages: Welcome → License → Install location → **Choose languages** (one checkbox per published model with its download size, English pre-checked; generated from the app's model catalog at build time) → Options (start with Windows, desktop shortcut) → **Download with progress**, SHA-256 verify, retry on failure → Finish (launch TrayTra).
 - Optional **offline installer** with the English model bundled.
 - Autostart via `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
 - Uninstaller asks whether to keep or delete downloaded models and settings.

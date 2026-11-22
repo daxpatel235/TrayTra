@@ -25,7 +25,8 @@ $dist = Join-Path $work 'dist'
 $target = Join-Path $root "artifacts\app\$Configuration\worker"
 
 # Version resource so the exe shows a proper version in Explorer.
-$version = (& $py -c "import sys; sys.path.insert(0, r'$src'); import traytra_worker; print(traytra_worker.__version__)").Trim()
+# The path is passed as an argument, not pasted into the code (a ' in the path would break it).
+$version = (& $py -c "import sys; sys.path.insert(0, sys.argv[1]); import traytra_worker; print(traytra_worker.__version__)" $src).Trim()
 $parts = ($version.Split('.') + @('0', '0', '0', '0'))[0..3] -join ', '
 New-Item -ItemType Directory -Force $work | Out-Null
 $versionFile = Join-Path $work 'version.txt'

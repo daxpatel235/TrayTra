@@ -1,13 +1,15 @@
-; TrayTra online installer (Inno Setup 6). Build it with tools\build-installer.ps1, which first
-; publishes the app into artifacts\publish\app (self-contained .NET + frozen Python worker).
+; TrayTra online installer for Windows (Inno Setup 6), one per CPU: x64 or arm64. Build it with
+; tools\build-installer.ps1, which first publishes the app into artifacts\publish\app-<arch>
+; (self-contained .NET + frozen Python worker).
 ;
-; Pages: Welcome -> License -> Install location -> Choose models -> Options -> Ready ->
+; Pages: Welcome -> License -> Install location -> Choose languages -> Options -> Ready ->
 ;        Download (progress, SHA-256 check, retry) -> Install -> Finish (launch TrayTra).
-; Models are downloaded from the official sherpa-onnx GitHub releases and installed into
-; C:\ProgramData\TrayTra\models\ (the same layout tools\get-models.ps1 creates).
+; Every language whose model is published can be chosen in setup (English is preselected). The
+; chosen models are downloaded into C:\ProgramData\TrayTra\models\<id>\, the layout of the app's
+; model catalog; languages can also be added or removed later in TrayTra's Settings → Models.
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.2.0"
 #endif
 ; x64 or arm64; PublishDir must hold a build for the same architecture.
 #ifndef Arch
@@ -19,11 +21,14 @@
 
 #define AppName "TrayTra"
 #define AppExe "TrayTra.exe"
-#define ModelBase "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models"
-#define ParakeetFile "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2"
-#define ParakeetSha "6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714"
-#define VadFile "silero_vad.onnx"
-#define VadSha "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"
+; Held by the running TrayTra.exe (src\TrayTra\Platform\SingleInstance.cs).
+#define AppMutexName "TrayTra.SingleInstance.7d3f"
+; The speech models come from the app's own model catalog (src\TrayTra.Core\Models\models.json):
+; tools\build-installer.ps1 turns it into models-components.iss and models-code.iss in ModelsDir, so
+; setup and app always offer the same, pinned files. Every file is checked against its SHA-256.
+#ifndef ModelsDir
+  #error Build with tools\build-installer.ps1: it generates the model list from models.json.
+#endif
 
 [Setup]
 AppId={{6B1E2C34-8F0D-4A3B-9C1E-7D3F2A9B5E61}
@@ -61,10 +66,13 @@ UninstallDisplayName={#AppName}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-; TrayTra.exe holds this mutex (src\TrayTra\Platform\SingleInstance.cs); setup and uninstall ask
-; to close it first.
-AppMutex=TrayTra.SingleInstance.7d3f
+; Setup asks to close a running TrayTra first. The uninstaller closes it itself (usAppMutexCheck in
+; [Code]), so "Uninstall TrayTra…" in the tray menu works without extra prompts.
+AppMutex={#AppMutexName}
 CloseApplications=yes
+; Languages are pre-ticked from what is installed now (InitializeWizard), not from the last setup
+; (UsePreviousSetupType also covers the remembered component choices).
+UsePreviousSetupType=no
 ; The autostart entry is per user (HKCU), written for the user running setup.
 UsedUserAreasWarning=no
 
@@ -74,18 +82,25 @@ Name: "custom"; Description: "Custom"; Flags: iscustom
 
 [Components]
 Name: "app"; Description: "TrayTra app (about 250 MB installed)"; Types: full custom; Flags: fixed
-Name: "english"; Description: "English model: NVIDIA Parakeet TDT 0.6B v2 + Silero VAD (about 465 MB download, 650 MB installed)"; Types: full
+; One per published language model, with its download size (English: Types full).
+#include AddBackslash(ModelsDir) + "models-components.iss"
 
 [Tasks]
 Name: "autostart"; Description: "Start TrayTra when I sign in to Windows"
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
+
+[InstallDelete]
+; An upgrade (or switching x64 <-> arm64) replaces the worker completely: old DLLs whose names changed
+; between versions must not stay next to the new ones.
+Type: filesandordirs; Name: "{app}\worker"
 
 [Files]
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: app
 Source: "THIRD-PARTY-NOTICES.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion; Components: app
 
 [Dirs]
-Name: "{commonappdata}\TrayTra\models"
+; Users may download and remove models from TrayTra's Settings → Models (no admin rights needed).
+Name: "{commonappdata}\TrayTra\models"; Permissions: users-modify
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
@@ -103,49 +118,172 @@ Filename: "{app}\{#AppExe}"; Description: "Start TrayTra now"; Flags: nowait pos
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM TrayTra.Worker.exe"; Flags: runhidden; RunOnceId: "KillWorker"
 
 [Code]
+type
+  // One catalog model. Component is '' for the voice detector, which every language needs.
+  TModel = record
+    Id, Component, Language: String;
+    First, Count: Integer;  // its files in Files[]
+  end;
+  TModelFile = record
+    Name, Url, Sha256: String;
+    Size: Int64;
+  end;
+
 var
   DownloadPage: TDownloadWizardPage;
+  Models: array of TModel;
+  Files: array of TModelFile;
+  Pending: array of Boolean;  // per model: downloaded on the Ready page, moved into place after install
+
+procedure AddModel(const Id, Component, Language: String);
+var
+  N: Integer;
+begin
+  N := GetArrayLength(Models);
+  SetArrayLength(Models, N + 1);
+  Models[N].Id := Id;
+  Models[N].Component := Component;
+  Models[N].Language := Language;
+  Models[N].First := GetArrayLength(Files);
+  Models[N].Count := 0;
+end;
+
+procedure AddModelFile(const Name, Url, Sha256: String; Size: Int64);
+var
+  N: Integer;
+begin
+  N := GetArrayLength(Files);
+  SetArrayLength(Files, N + 1);
+  Files[N].Name := Name;
+  Files[N].Url := Url;
+  Files[N].Sha256 := Sha256;
+  Files[N].Size := Size;
+  Models[GetArrayLength(Models) - 1].Count := Models[GetArrayLength(Models) - 1].Count + 1;
+end;
+
+// RegisterCatalog: AddModel/AddModelFile calls for every published model (generated).
+#include AddBackslash(ModelsDir) + "models-code.iss"
 
 function ModelsDir(): String;
 begin
   Result := ExpandConstant('{commonappdata}\TrayTra\models');
 end;
 
-function EnglishInstalled(): Boolean;
+// Same test as the app (ModelStore.IsInstalled): every file present with the catalog's size.
+function IsInstalled(M: Integer): Boolean;
+var
+  I: Integer;
+  Size: Int64;
 begin
-  Result := FileExists(ModelsDir() + '\parakeet-v2-en\tokens.txt')
-        and FileExists(ModelsDir() + '\parakeet-v2-en\encoder.int8.onnx')
-        and FileExists(ModelsDir() + '\silero-vad\{#VadFile}');
+  Result := True;
+  for I := Models[M].First to Models[M].First + Models[M].Count - 1 do
+    if not FileSize64(ModelsDir() + '\' + Models[M].Id + '\' + Files[I].Name, Size) or (Size <> Files[I].Size) then
+    begin
+      Result := False;
+      Exit;
+    end;
 end;
 
-function NeedEnglishDownload(): Boolean;
+function IsVad(M: Integer): Boolean;
 begin
-  Result := WizardIsComponentSelected('english') and not EnglishInstalled();
+  Result := Models[M].Component = '';
+end;
+
+function AnyLanguage(SelectedOnly: Boolean): Boolean;
+var
+  M: Integer;
+begin
+  Result := False;
+  for M := 0 to GetArrayLength(Models) - 1 do
+    if not IsVad(M) and (WizardIsComponentSelected(Models[M].Component) or (not SelectedOnly and IsInstalled(M))) then
+      Result := True;
+end;
+
+// Chosen and not yet on this PC; the voice detector comes with any chosen language.
+function NeedsDownload(M: Integer): Boolean;
+begin
+  if IsVad(M) then
+    Result := AnyLanguage(True) and not IsInstalled(M)
+  else
+    Result := WizardIsComponentSelected(Models[M].Component) and not IsInstalled(M);
+end;
+
+// Downloads go to {tmp}\<model id>.<file name>: different models share file names.
+function TempName(F, M: Integer): String;
+begin
+  Result := Models[M].Id + '.' + Files[F].Name;
+end;
+
+// TrayTra is already installed (this setup is an upgrade or a repair).
+function IsUpgrade(): Boolean;
+begin
+  // The AppId from [Setup], without Inno's escaping "{{".
+  Result := RegKeyExists(HKA, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6B1E2C34-8F0D-4A3B-9C1E-7D3F2A9B5E61}_is1');
 end;
 
 procedure InitializeWizard();
+var
+  M: Integer;
+  Choice: String;
 begin
-  DownloadPage := CreateDownloadPage(SetupMessage(msgWizardPreparing), 'Downloading the speech model. This can take a few minutes.', nil);
+  RegisterCatalog();
+  SetArrayLength(Pending, GetArrayLength(Models));
+  // On an upgrade, tick exactly the languages that are installed now: a language the user removed
+  // in Settings → Models is not downloaded again (UsePreviousSetupType is off, see [Setup]).
+  if IsUpgrade() then
+  begin
+    Choice := '';
+    for M := 0 to GetArrayLength(Models) - 1 do
+      if not IsVad(M) then
+      begin
+        if Choice <> '' then
+          Choice := Choice + ',';
+        if IsInstalled(M) then
+          Choice := Choice + Models[M].Component
+        else
+          Choice := Choice + '!' + Models[M].Component;
+      end;
+    if Choice <> '' then
+      WizardSelectComponents(Choice);
+  end;
+  WizardForm.SelectComponentsLabel.Caption :=
+    'Choose the languages to download now. Each language has its own speech model. ' +
+    'You can add or remove languages later in TrayTra''s Settings → Models.';
+  DownloadPage := CreateDownloadPage(SetupMessage(msgWizardPreparing), 'Downloading the speech models. This can take a few minutes.', nil);
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  M, F: Integer;
+  Any: Boolean;
 begin
   Result := True;
 
-  if (CurPageID = wpSelectComponents) and not WizardIsComponentSelected('english') and not EnglishInstalled() then
+  if (CurPageID = wpSelectComponents) and not AnyLanguage(False) then
   begin
-    Result := SuppressibleMsgBox('Without the English model TrayTra cannot transcribe anything.' + #13#10 +
-      'You can install it later by running this setup again.' + #13#10#13#10 + 'Continue without it?',
+    Result := SuppressibleMsgBox('Without a language model TrayTra cannot transcribe anything.' + #13#10 +
+      'You can download one later in TrayTra''s Settings → Models.' + #13#10#13#10 + 'Continue without one?',
       mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDYES) = IDYES;
     Exit;
   end;
 
-  if (CurPageID = wpReady) and NeedEnglishDownload() then
+  if CurPageID = wpReady then
   begin
     DownloadPage.Clear;
-    // The SHA-256 is checked by the download page; a mismatch counts as a failed download.
-    DownloadPage.Add('{#ModelBase}/{#ParakeetFile}', '{#ParakeetFile}', '{#ParakeetSha}');
-    DownloadPage.Add('{#ModelBase}/{#VadFile}', '{#VadFile}', '{#VadSha}');
+    Any := False;
+    for M := 0 to GetArrayLength(Models) - 1 do
+    begin
+      Pending[M] := NeedsDownload(M);
+      if Pending[M] then
+      begin
+        Any := True;
+        // The SHA-256 is checked by the download page; a mismatch counts as a failed download.
+        for F := Models[M].First to Models[M].First + Models[M].Count - 1 do
+          DownloadPage.Add(Files[F].Url, TempName(F, M), Files[F].Sha256);
+      end;
+    end;
+    if not Any then
+      Exit;
     DownloadPage.Show;
     try
       repeat
@@ -170,38 +308,73 @@ begin
   end;
 end;
 
-procedure InstallEnglishModel();
+// Copies a verified download from {tmp} into its model folder. A copy (not a move) so the file
+// inherits the folder's permissions (users-modify, see [Dirs]): a file moved from the elevated
+// account's temp folder would keep that account's private permissions, and other users, or a
+// standard user who approved setup with an admin's password, could not read or remove it.
+function InstallFile(F, M: Integer): Boolean;
 var
-  Target, Archive: String;
-  Code: Integer;
+  Src, Dst: String;
 begin
-  Target := ModelsDir() + '\parakeet-v2-en';
-  Archive := ExpandConstant('{tmp}\{#ParakeetFile}');
-  WizardForm.StatusLabel.Caption := 'Installing the English speech model...';
-  ForceDirectories(Target);
-  // tar.exe (bsdtar) ships with Windows 10 1803+. The archive has one top-level folder; strip it.
-  if not Exec(ExpandConstant('{sys}\tar.exe'), '-xjf "' + Archive + '" -C "' + Target + '" --strip-components=1',
-              '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
-  begin
-    SuppressibleMsgBox('The English model could not be unpacked (tar exit code ' + IntToStr(Code) + ').' + #13#10 +
-      'Run this setup again to retry.', mbError, MB_OK, IDOK);
-    Exit;
-  end;
-  DelTree(Target + '\test_wavs', True, True, True); // samples inside the archive, not needed
+  Src := ExpandConstant('{tmp}\') + TempName(F, M);
+  Dst := ModelsDir() + '\' + Models[M].Id + '\' + Files[F].Name;
+  ForceDirectories(ExtractFileDir(Dst));
+  DeleteFile(Dst);
+  Result := FileCopy(Src, Dst, False);
+  DeleteFile(Src); // free the temp space right away (large files)
+end;
 
-  ForceDirectories(ModelsDir() + '\silero-vad');
-  if not FileCopy(ExpandConstant('{tmp}\{#VadFile}'), ModelsDir() + '\silero-vad\{#VadFile}', False) then
-    SuppressibleMsgBox('The voice detection model could not be installed. Run this setup again to retry.', mbError, MB_OK, IDOK);
+procedure InstallModels();
+var
+  M, F: Integer;
+  Ok: Boolean;
+begin
+  for M := 0 to GetArrayLength(Models) - 1 do
+    if Pending[M] then
+    begin
+      WizardForm.StatusLabel.Caption := 'Installing the ' + Models[M].Language + ' model...';
+      Ok := True;
+      for F := Models[M].First to Models[M].First + Models[M].Count - 1 do
+        Ok := InstallFile(F, M) and Ok;
+      if not Ok then
+        SuppressibleMsgBox('The ' + Models[M].Language + ' model could not be installed. ' +
+          'Download it in TrayTra''s Settings → Models, or run this setup again.', mbError, MB_OK, IDOK);
+    end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if (CurStep = ssPostInstall) and NeedEnglishDownload() then
-    InstallEnglishModel();
+  if CurStep = ssPostInstall then
+    InstallModels();
+end;
+
+// Closes a running TrayTra before files are removed: first asks it to quit (it saves any recording
+// for recovery and stops the worker), then ends it if it is still running after 5 seconds.
+procedure CloseRunningTrayTra();
+var
+  Code, I: Integer;
+begin
+  if not CheckForMutexes('{#AppMutexName}') then
+    Exit;
+  Log('TrayTra is running; asking it to quit.');
+  Exec(ExpandConstant('{app}\{#AppExe}'), '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  for I := 1 to 50 do
+  begin
+    if not CheckForMutexes('{#AppMutexName}') then
+      Exit;
+    Sleep(100);
+  end;
+  Log('TrayTra did not quit in time; ending it.');
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#AppExe}', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Sleep(500);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
+  // Runs after the user confirmed the uninstall, just before the "app is running" check.
+  if CurUninstallStep = usAppMutexCheck then
+    CloseRunningTrayTra();
+
   if CurUninstallStep = usUninstall then
   begin
     // Autostart may also have been switched on from TrayTra's own Settings window.

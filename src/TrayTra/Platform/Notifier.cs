@@ -4,6 +4,12 @@ using Serilog;
 namespace TrayTra.Platform;
 
 /// <summary>
+/// How a toast behaves: <see cref="Tag"/> makes a newer toast with the same tag replace the older one,
+/// <see cref="Silent"/> plays no sound, <see cref="ExpiresAfter"/> removes it from Action Center.
+/// </summary>
+internal readonly record struct ToastOptions(string? Tag = null, bool Silent = false, TimeSpan? ExpiresAfter = null);
+
+/// <summary>
 /// Windows toast notifications. A notification can carry a file path (clicking it opens the file) or
 /// buttons that send a command back to the app. Works for unpackaged apps: the toolkit registers
 /// TrayTra's app id under HKCU on first use.
@@ -44,7 +50,7 @@ internal sealed class Notifier
         }
     }
 
-    public void Show(string title, string message, string? openPathOnClick = null)
+    public void Show(string title, string message, string? openPathOnClick = null, ToastOptions options = default)
     {
         try
         {
@@ -55,13 +61,32 @@ internal sealed class Notifier
                 b.AddArgument(ArgAction, "open").AddArgument(ArgPath, openPathOnClick);
             else
                 b.AddArgument(ArgAction, "none");
-            b.Show();
+            if (options.Silent)
+                b.AddAudio(new ToastAudio { Silent = true });
+            b.Show(toast =>
+            {
+                if (options.Tag is not null)
+                {
+                    // A newer toast with the same tag replaces the older one instead of piling up.
+                    toast.Tag = options.Tag;
+                    toast.Group = "traytra";
+                }
+                if (options.ExpiresAfter is { } after)
+                    toast.ExpirationTime = DateTimeOffset.Now + after; // removed from Action Center then
+            });
         }
         catch (Exception ex)
         {
             // Notifications disabled by policy, Focus Assist quirks, etc. Never crash for a toast.
             Log.Warning(ex, "Could not show notification: {Title} — {Message}", title, message);
         }
+    }
+
+    /// <summary>Removes the toast with this tag (shown with <see cref="ToastOptions.Tag"/>) from the screen and Action Center.</summary>
+    public void Remove(string tag)
+    {
+        try { ToastNotificationManagerCompat.History.Remove(tag, "traytra"); }
+        catch (Exception ex) { Log.Debug(ex, "Could not remove toast {Tag}", tag); }
     }
 
     /// <summary>A toast with buttons; clicking one calls onCommand(command).</summary>
