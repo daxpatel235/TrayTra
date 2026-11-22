@@ -1,6 +1,8 @@
-<img src="assets/icons/logo.png" alt="TrayTra logo" width="96" align="right">
+<p align="center">
+  <img src="assets/icons/logo.png" alt="TrayTra logo" width="120">
+</p>
 
-# TrayTra
+<h1 align="center">TrayTra</h1>
 
 Offline speech-to-text that lives in your system tray. Press a shortcut, speak (or play a
 call/video), and a new transcript file appears in `Documents\Transcripts`. Everything runs on your
