@@ -14,11 +14,12 @@ import time
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from traytra_worker import naming
 from traytra_worker.asr import EngineCache
-from traytra_worker.formatter import Header, Segment, format_transcript
+from traytra_worker.corrections import Corrector
+from traytra_worker.formatter import Header, Segment, format_srt, format_transcript, plain_text
 from traytra_worker.merge import drop_echo_duplicates
 from traytra_worker.messages import AudioTrack, TranscriptionJob, TranscriptionResult
 from traytra_worker.vad import Cancelled, VadStream
@@ -199,6 +200,9 @@ class JobRunner:
             return TranscriptionResult(audio_seconds=audio_seconds, elapsed_seconds=elapsed)
 
         segments.sort(key=lambda s: (s.start, s.end))
+        corrector = Corrector(job.corrections)
+        if corrector:
+            segments = [replace(s, text=corrector.apply(s.text)) for s in segments]
         started_local = job.started_at.astimezone()  # the PC's local time zone
         header = Header(started_local, audio_seconds, job.mode, job.language, job.model.display_name) \
             if job.output.include_header else None
@@ -208,10 +212,21 @@ class JobRunner:
             raise Cancelled()
         progress(0.99, "Saving")
         path = write_transcript(job, text, started_local)
+        srt_path = None
+        if job.output.write_srt:
+            # Same name as the .txt, so the two belong together. A subtitle problem never costs the
+            # transcript, which is already saved.
+            try:
+                srt_path = write_new_file(job.output.folder, os.path.splitext(os.path.basename(path))[0], ".srt",
+                                          format_srt(segments))
+            except OSError:
+                log.exception("Job %s: could not write the subtitles", job.job_id)
 
         body = " ".join(s.text for s in segments)
         result = TranscriptionResult(
             output_path=path,
+            srt_path=srt_path,
+            text=plain_text(segments, job.output.layout),
             preview=body if len(body) <= 140 else body[:140] + "…",
             audio_seconds=audio_seconds,
             elapsed_seconds=time.perf_counter() - t0,
@@ -247,10 +262,15 @@ class JobRunner:
 
 def write_transcript(job: TranscriptionJob, text: str, started_local) -> str:
     """Writes to a NEW file in the output folder (never overwrites), UTF-8 without BOM, CRLF."""
-    os.makedirs(job.output.folder, exist_ok=True)
     base = naming.expand(job.output.file_name_pattern, started_local, job.mode, job.language)
+    return write_new_file(job.output.folder, base, ".txt", text)
+
+
+def write_new_file(folder: str, base: str, extension: str, text: str) -> str:
+    """``base`` + ``extension`` in ``folder``, or base_2, base_3 … if taken: never overwrites."""
+    os.makedirs(folder, exist_ok=True)
     while True:
-        path = naming.make_unique(job.output.folder, base, ".txt")
+        path = naming.make_unique(folder, base, extension)
         tmp = path + ".partial"
         try:
             # Write to a temp file first so a crash never leaves a half-written transcript behind.

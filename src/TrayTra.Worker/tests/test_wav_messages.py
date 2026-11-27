@@ -165,8 +165,8 @@ def test_outgoing_messages_put_type_first_and_end_with_newline():
     assert line.endswith(b"\n") and b"\n" not in line[:-1]
     assert line.startswith(b'{"type":"job-done"')
     d = json.loads(line)
-    assert d["Result"] == {"OutputPath": "C:\\a.txt", "Preview": "hi", "AudioSeconds": 1.5,
-                           "ElapsedSeconds": 0.5, "SegmentCount": 2}
+    assert d["Result"] == {"OutputPath": "C:\\a.txt", "SrtPath": None, "Text": "", "Preview": "hi",
+                           "AudioSeconds": 1.5, "ElapsedSeconds": 0.5, "SegmentCount": 2}
 
 
 def test_no_speech_result_has_null_output_path():

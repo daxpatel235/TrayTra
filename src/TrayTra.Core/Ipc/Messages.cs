@@ -59,6 +59,8 @@ public sealed record TranscriptionJob
     public int NumThreads { get; init; } = 4;
     /// <summary>The recording is still running: follow the WAV files until finish-job.</summary>
     public bool Live { get; init; }
+    /// <summary>Custom words: fixes applied to the recognized text (see <see cref="Text.CustomWords"/>).</summary>
+    public IReadOnlyList<Text.TextRule> Corrections { get; init; } = Array.Empty<Text.TextRule>();
     public required OutputSpec Output { get; init; }
 }
 
@@ -73,12 +75,18 @@ public sealed record OutputSpec
     public bool IncludeHeader { get; init; }
     public TimestampMode Timestamps { get; init; }
     public TextLayout Layout { get; init; }
+    /// <summary>Also write subtitles (.srt) with the same name as the .txt.</summary>
+    public bool WriteSrt { get; init; }
 }
 
 public sealed record TranscriptionResult
 {
     /// <summary>Path of the saved .txt, or null when no speech was found (nothing is written).</summary>
     public string? OutputPath { get; init; }
+    /// <summary>Path of the subtitles, when they were asked for and written.</summary>
+    public string? SrtPath { get; init; }
+    /// <summary>The words only (no header or timestamps), for pasting into another app.</summary>
+    public string Text { get; init; } = "";
     public string Preview { get; init; } = "";
     public double AudioSeconds { get; init; }
     public double ElapsedSeconds { get; init; }

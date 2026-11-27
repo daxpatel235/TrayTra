@@ -47,6 +47,8 @@ internal sealed class JobQueue : IAsyncDisposable
     public bool IsLiveInProgress => _current is { Live: true } c && !_finished.Contains(c.JobId);
     public int PendingCount => _pending.Count;
     public double CurrentProgress { get; private set; }
+    /// <summary>Id of the job the worker is on now, or null.</summary>
+    public string? CurrentJobId => _current?.JobId;
 
     public void Enqueue(TranscriptionJob job)
     {

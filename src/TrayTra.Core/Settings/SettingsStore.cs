@@ -167,9 +167,13 @@ public sealed class SettingsStore
         s.Transcription ??= new();
         s.Output ??= new();
         s.Notifications ??= new();
+        s.Sounds ??= new();
         s.Advanced ??= new();
-        foreach (object section in new object[] { s.General, s.Shortcuts, s.Audio, s.Transcription, s.Output, s.Notifications, s.Advanced })
+        foreach (object section in new object[] { s.General, s.Shortcuts, s.Audio, s.Transcription, s.Output, s.Notifications, s.Sounds, s.Advanced })
             ResetUndefinedEnums(section);
+
+        s.Sounds.Volume = Math.Clamp(s.Sounds.Volume, 0, 100);
+        s.Transcription.CustomWords = Text.CustomWords.Clean(s.Transcription.CustomWords);
 
         s.Shortcuts.MinPushToTalkSeconds = Math.Clamp(s.Shortcuts.MinPushToTalkSeconds, 0, 5);
         s.Audio.AutoStopSilenceMinutes = Math.Max(0, s.Audio.AutoStopSilenceMinutes);

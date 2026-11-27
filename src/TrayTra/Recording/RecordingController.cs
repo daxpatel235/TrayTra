@@ -82,6 +82,13 @@ internal sealed class RecordingController : IDisposable
     public TimeSpan Elapsed => _clock?.Elapsed ?? TimeSpan.Zero;
     /// <summary>Temp folder of the recording in progress (never delete it), or null.</summary>
     public string? ActiveSessionDir => _sessionDir;
+    /// <summary>Job id of the recording in progress, or null.</summary>
+    public string? ActiveJobId => _session?.Id;
+    /// <summary>True while the devices are being opened (start or resume).</summary>
+    public bool IsOpening => _busy;
+
+    /// <summary>How loud the recording is right now, 0–1: the louder track (mic or device).</summary>
+    public double Level => _tracks is { } tracks && !IsPaused ? tracks.Max(t => t.Level) : 0;
 
     public async Task StartAsync(RecordingMode mode)
     {
@@ -313,6 +320,7 @@ internal sealed class RecordingController : IDisposable
             VadModelPath = _models.VadPath,
             VadThreshold = s.Transcription.VadThreshold,
             NumThreads = s.Transcription.EffectiveCpuThreads,
+            Corrections = Core.Text.CustomWords.Parse(s.Transcription.CustomWords),
             Output = new OutputSpec
             {
                 Folder = s.Output.Folder,
@@ -320,6 +328,7 @@ internal sealed class RecordingController : IDisposable
                 IncludeHeader = s.Output.IncludeHeader,
                 Timestamps = s.Output.Timestamps,
                 Layout = s.Output.Layout,
+                WriteSrt = s.Output.SaveSrt,
             },
         };
     }

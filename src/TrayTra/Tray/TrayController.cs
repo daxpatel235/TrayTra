@@ -56,6 +56,14 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
     private readonly HashSet<string> _queuedDirs = new(StringComparer.OrdinalIgnoreCase);
     // Jobs transcribing a recording that is still going on ("transcribe while recording").
     private readonly HashSet<string> _liveJobs = new();
+    // The app that was in front when each recording started (paste into the active window).
+    private readonly Dictionary<string, IntPtr> _pasteTargets = new();
+
+    // The floating recording bar, and the stopped recording it follows until its transcript is saved.
+    private RecordingPill? _pill;
+    private string? _pillJobId;
+    private bool _pillJobLive;
+    private double _pillProgress;
 
     public TrayController(AppPaths paths, SettingsStore store, AppSettings settings, Dispatcher ui)
     {
@@ -74,7 +82,12 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
             _settings.Transcription.WorkerIdleTimeoutSeconds,
             _settings.Advanced.LogLevel));
         _jobs.Changed += RefreshVisuals;
-        _jobs.Progress += (_, _, _) => RefreshStatus();
+        _jobs.Progress += (job, fraction, _) =>
+        {
+            if (job.JobId == _pillJobId)
+                _pillProgress = fraction;
+            RefreshStatus();
+        };
         _jobs.Completed += OnJobCompleted;
         _jobs.Failed += OnJobFailed;
         _jobs.Cancelled += OnJobCancelled;
@@ -131,8 +144,20 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
 
     private void BuildTrayIcon()
     {
-        _menu = new ContextMenu();
-        _menu.Opened += (_, _) => RefreshMenuOnOpen();
+        _menu = new ContextMenu { UseLayoutRounding = true };
+        // Menus and submenus are transparent popups (rounded corners, shadow), where Windows can't
+        // use ClearType, so the default "Ideal" text looks thin and grey. Display mode snaps glyphs
+        // to whole pixels, which makes small text as crisp as native menus. The setting inherits
+        // into every submenu popup.
+        TextOptions.SetTextFormattingMode(_menu, TextFormattingMode.Display);
+        TextOptions.SetTextHintingMode(_menu, TextHintingMode.Fixed);
+        _menu.Opened += (_, _) =>
+        {
+            RefreshMenuOnOpen();
+            HoverLift.ApplyToMenuItems(_menu); // items are rebuilt on open
+        };
+        // After RefreshMenuOnOpen, so the submenus it rebuilds get styled too.
+        Glass.AttachToMenu(_menu, () => (_settings.General.GlassEffect, Glass.IsDark(_settings.General.Theme)));
 
         _status = new MenuItem { StaysOpenOnClick = true, Focusable = false, FontWeight = FontWeights.SemiBold };
         _menu.Items.Add(_status);
@@ -291,7 +316,27 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
             _settings.Output.CopyToClipboard = !_settings.Output.CopyToClipboard;
             SaveSettings();
         });
-        _quick.Items.Add(Disabled("Sounds  (Phase 3)"));
+        AddCheck(_quick, "Type into the active app", _settings.Output.PasteIntoActiveWindow, () =>
+        {
+            _settings.Output.PasteIntoActiveWindow = !_settings.Output.PasteIntoActiveWindow;
+            SaveSettings();
+        });
+        AddCheck(_quick, "Subtitles (.srt)", _settings.Output.SaveSrt, () =>
+        {
+            _settings.Output.SaveSrt = !_settings.Output.SaveSrt;
+            SaveSettings();
+        });
+        AddCheck(_quick, "Recording bar", _settings.General.ShowRecordingPill, () =>
+        {
+            _settings.General.ShowRecordingPill = !_settings.General.ShowRecordingPill;
+            SaveSettings();
+            UpdatePill();
+        });
+        AddCheck(_quick, "Sounds", _settings.Sounds.Enabled, () =>
+        {
+            _settings.Sounds.Enabled = !_settings.Sounds.Enabled;
+            SaveSettings();
+        });
 
         // Recent transcripts.
         _recent.Items.Clear();
@@ -361,9 +406,14 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
                 RecordingMode.Both => "mic + device",
                 _ => "mic",
             };
-            text = _recording.IsPaused
-                ? $"❚❚ Paused {what} · {FormatElapsed(_recording.Elapsed)}"
-                : $"● Recording {what} · {FormatElapsed(_recording.Elapsed)}";
+            text = _recording.IsOpening && !_recording.IsPaused
+                ? $"● Starting {what}…"
+                : _recording.IsPaused
+                    ? $"❚❚ Paused {what} · {FormatElapsed(_recording.Elapsed)}"
+                    : $"● Recording {what} · {FormatElapsed(_recording.Elapsed)}";
+            var lang = _settings.Transcription.Language;
+            if (_models.Store.InstalledFor(lang) is { } recModel)
+                text += $" · {LanguageNames.ModelChoice(lang, recModel)}";
             if (_jobs.IsLiveInProgress)
                 text += " · transcribing live";
             else if (_jobs.IsBusy)
@@ -371,7 +421,7 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
         }
         else if (_jobs.IsBusy)
         {
-            text = $"● Transcribing {_jobs.CurrentProgress:P0}";
+            text = _jobs.CurrentProgress >= 0.99 ? "● Saving transcript…" : $"● Transcribing {_jobs.CurrentProgress:P0}";
             if (_jobs.PendingCount > 0)
                 text += $" · {_jobs.PendingCount} queued";
         }
@@ -387,6 +437,82 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
 
         _status.Header = text;
         _icon.ToolTipText = "TrayTra — " + text.TrimStart('●', '❚', ' ');
+        UpdatePill();
+    }
+
+    // ───────────────────────────── Recording bar ─────────────────────────────
+
+    private RecordingPill Pill()
+    {
+        if (_pill is not null)
+            return _pill;
+        _pill = new RecordingPill { LevelSource = () => _recording.Level };
+        _pill.PauseClicked += () => SafeRun(TogglePause);
+        _pill.StopClicked += () => SafeRun(() => _recording.Stop());
+        _pill.CancelClicked += () => SafeRun(CancelRecording);
+        _pill.OpenClicked += () =>
+        {
+            _state.PruneMissing(File.Exists);
+            if (_state.RecentTranscripts.FirstOrDefault() is { } last)
+                Shell.Open(last);
+            _pill?.HidePill();
+        };
+        ApplyPillLook();
+        return _pill;
+    }
+
+    private void ApplyPillLook() =>
+        _pill?.ApplyLook(Glass.IsDark(_settings.General.Theme), _settings.General.GlassEffect && Glass.IsSupported,
+            _settings.General.PillPosition);
+
+    /// <summary>Shows the bar for the recording in progress, or for the stopped one being transcribed.</summary>
+    private void UpdatePill()
+    {
+        if (!_settings.General.ShowRecordingPill)
+        {
+            _pill?.HidePill();
+            return;
+        }
+        if (_recording.ActiveMode is { } mode)
+        {
+            Pill().ShowRecording(mode, _recording.Elapsed, _recording.IsPaused, _recording.IsOpening,
+                Keys(HotkeyAction.PauseResume), Keys(ActionFor(mode)), Keys(HotkeyAction.Cancel));
+            return;
+        }
+        if (_pillJobId is { } id && _jobs.Contains(id))
+        {
+            if (_pillJobLive)
+                Pill().ShowBusy("Finishing…", null);
+            else if (_jobs.CurrentJobId == id)
+                Pill().ShowBusy("Transcribing…", _pillProgress);
+            else
+                Pill().ShowBusy("Queued…", null);
+            return;
+        }
+        if (_pillJobId is not null)
+            return; // finished, and its final message (PillDone) is on the way, e.g. after typing the text
+        // Nothing left to follow. A final "Saved" message hides itself.
+        if (_pill is { Showing: RecordingPill.Look.Recording or RecordingPill.Look.Busy })
+            _pill.HidePill();
+
+        string Keys(HotkeyAction a) => _hotkeys.GestureText(a) is { Length: > 0 } k ? $"  ({k})" : "";
+    }
+
+    /// <summary>The bar's last word on a recording: saved, nothing found, failed, discarded.</summary>
+    private void PillDone(string jobId, string title, string detail, bool success, string? tip = null)
+    {
+        if (jobId != _pillJobId)
+            return;
+        _pillJobId = null;
+        if (_recording.IsRecording || !_settings.General.ShowRecordingPill)
+            return; // a new recording owns the bar now
+        Pill().ShowDone(title, detail, success, TimeSpan.FromSeconds(success ? 3 : 2.5), tip);
+    }
+
+    private void PlaySound(SoundCue cue)
+    {
+        if (_settings.Sounds.Enabled)
+            Sounds.Play(cue, _settings.Sounds.Volume);
     }
 
     private static string FormatElapsed(TimeSpan t) =>
@@ -399,8 +525,13 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
         _ => TrayIconRenderer.IsTaskbarDark(),
     };
 
-    /// <summary>Windows theme changed (light/dark) — redraw the icon variant.</summary>
-    public void OnSystemThemeChanged() => _ui.BeginInvoke(RefreshVisuals);
+    /// <summary>Windows theme or wallpaper changed: redraw the icon variant and the glass tint.</summary>
+    public void OnSystemThemeChanged() => _ui.BeginInvoke(() =>
+    {
+        RefreshVisuals();
+        _settingsWindow?.RefreshAppearance(_settings.General);
+        ApplyPillLook();
+    });
 
     // ───────────────────────────── Shortcuts & recording ─────────────────────────────
 
@@ -472,9 +603,15 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
     private async void TryStart(RecordingMode mode, bool fromShortcut)
     {
         // async void is deliberate: this is a fire-and-forget UI action and every exception is handled here.
+        // The app in front now is where "paste into the active window" types the text later.
+        var pasteTarget = Paste.CaptureTarget();
         try
         {
+            if (!_recording.IsRecording)
+                PlaySound(SoundCue.Start); // while the devices open, so it is over before audio is written
             await _recording.StartAsync(mode);
+            if (_recording.ActiveJobId is { } id)
+                _pasteTargets[id] = pasteTarget;
             NotifyRecordingStarted(mode, fromShortcut);
         }
         catch (Exception ex)
@@ -555,11 +692,16 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
     private void OnRecordingFinished(TranscriptionJob job)
     {
         bool live = _liveJobs.Remove(job.JobId) && _jobs.Contains(job.JobId);
+        PlaySound(SoundCue.Stop); // the devices are closed by now
+        _pillJobId = job.JobId;
+        _pillJobLive = live;
+        _pillProgress = 0;
         if (live)
             _jobs.Finish(job); // only the last few seconds are left to transcribe
         else
             EnqueueJob(job);
         NotifyRecordingStopped(live);
+        UpdatePill();
     }
 
     // ───────────────────────────── Models ─────────────────────────────
@@ -649,16 +791,26 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
 
     private void OnRecordingDiscarded(string jobId, string dir)
     {
+        PlaySound(SoundCue.Cancel);
+        _pasteTargets.Remove(jobId);
         if (_liveJobs.Remove(jobId) && _jobs.Contains(jobId))
             _jobs.Cancel(jobId); // the folder is deleted once the worker has let go of the files
         else
             RecordingController.TryDelete(dir);
+        _pillJobId = jobId;
+        PillDone(jobId, "Discarded", "", success: false);
     }
 
     private void OnJobCancelled(TranscriptionJob job)
     {
         _queuedDirs.Remove(Path.GetFullPath(SessionDirOf(job)));
+        _pasteTargets.Remove(job.JobId);
         RecordingController.TryDelete(SessionDirOf(job));
+        if (job.JobId == _pillJobId)
+        {
+            _pillJobId = null;
+            UpdatePill();
+        }
     }
 
     private void EnqueueJob(TranscriptionJob job)
@@ -672,9 +824,11 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
         _queuedDirs.Remove(Path.GetFullPath(SessionDirOf(job)));
         RecordingController.TryDelete(SessionDirOf(job));
         var o = _settings.Output;
+        bool hadPasteTarget = _pasteTargets.Remove(job.JobId, out var pasteTarget);
 
         if (result.OutputPath is null)
         {
+            PillDone(job.JobId, "No speech found", "Nothing saved", success: false);
             Notify(NotificationKind.NothingSaved, "No speech detected", "Nothing was saved.");
             return;
         }
@@ -682,8 +836,15 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
         _state.AddRecent(result.OutputPath);
         TrySaveState();
 
-        if (o.CopyToClipboard)
-            CopyToClipboard(result.OutputPath);
+        string tip = Path.GetFileName(result.OutputPath);
+        if (o.PasteIntoActiveWindow && hadPasteTarget && result.Text.Length > 0)
+            _ = PasteAsync(job.JobId, pasteTarget, result.Text, keepOnClipboard: o.CopyToClipboard, tip); // the bar reports the outcome
+        else
+        {
+            PillDone(job.JobId, "Saved", "click to open", success: true, tip);
+            if (o.CopyToClipboard)
+                CopyToClipboard(result.OutputPath);
+        }
         // The saved toast stays in Action Center; it replaces "Recording stopped" unless a new
         // recording's status toast is showing.
         if (!_recording.IsRecording)
@@ -703,6 +864,8 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
             // queued again normally when it stops.
             return;
         }
+        _pasteTargets.Remove(job.JobId);
+        PillDone(job.JobId, "Transcription failed", "audio kept", success: false);
         Notify(NotificationKind.Always, "Transcription failed",
             $"{error}\nThe audio was kept. Retry from the tray menu: Unfinished Recordings.");
     }
@@ -787,23 +950,38 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
 
     private static string SessionDirOf(TranscriptionJob job) => Path.GetDirectoryName(job.Tracks[0].WavPath)!;
 
-    private static void CopyToClipboard(string path)
+    private static void CopyToClipboard(string path) => Paste.SetClipboardText(File.ReadAllText(path));
+
+    /// <summary>Types the transcript into the app that was in front when the recording started.</summary>
+    private async Task PasteAsync(string jobId, IntPtr target, string text, bool keepOnClipboard, string tip)
     {
-        // The clipboard can be briefly locked by another app; retry a few times.
-        string text = File.ReadAllText(path);
-        for (int attempt = 0; attempt < 5; attempt++)
+        var outcome = Paste.Outcome.Failed;
+        try
         {
-            try
-            {
-                Clipboard.SetText(text);
-                return;
-            }
-            catch (System.Runtime.InteropServices.COMException)
-            {
-                Thread.Sleep(50);
-            }
+            outcome = await Paste.IntoAsync(target, text, keepOnClipboard);
+            Log.Information("Paste into the active window: {Outcome}", outcome);
         }
-        Log.Warning("Clipboard busy; transcript not copied");
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Paste into the active window failed");
+        }
+        switch (outcome)
+        {
+            case Paste.Outcome.Pasted:
+                PillDone(jobId, "Done", "typed into your app", success: true, tip);
+                break;
+            case Paste.Outcome.WindowChanged:
+            case Paste.Outcome.NoTarget:
+                PillDone(jobId, "Saved", "copied, press Ctrl+V", success: true, tip);
+                Notify(NotificationKind.Always, "Text copied, press Ctrl+V",
+                    "You were in another window by the time the transcript was ready, so TrayTra didn't type it. It's on the clipboard.");
+                break;
+            default:
+                PillDone(jobId, "Saved", "click to open", success: true, tip);
+                Notify(NotificationKind.Always, "Couldn't type the text",
+                    "The transcript is saved. Windows didn't let TrayTra type into that app.");
+                break;
+        }
     }
 
     private void OpenLastTranscript()
@@ -878,6 +1056,8 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
             Notify(NotificationKind.Always, "Shortcut problem", string.Join("\n", problems));
 
         App.ApplyTheme(_settings.General.Theme);
+        _settingsWindow?.RefreshAppearance(_settings.General);
+        ApplyPillLook();
         Serilog.Events.LogEventLevel level = Core.Logging.LogSetup.Parse(_settings.Advanced.LogLevel);
         Core.Logging.LogSetup.LevelSwitch.MinimumLevel = level;
 
@@ -1029,6 +1209,7 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
             // Each step on its own: one failing (e.g. disk full while saving the recording) must not
             // keep the others from running, and Quit must always end the app.
             Step(() => _settingsWindow?.Close());
+            Step(() => _pill?.Close());
             Step(() => _settingsWatcher?.Dispose());
             Step(_recording.Dispose); // saves an in-progress recording for recovery
             Step(_models.Dispose);    // stops downloads; partial files are resumed next time
@@ -1055,6 +1236,7 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
         if (_shutDown)
             return;
         _shutDown = true;
+        _pill?.Close();
         _settingsWatcher?.Dispose();
         _recording.Dispose();
         _models.Dispose();

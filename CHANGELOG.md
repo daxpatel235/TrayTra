@@ -2,6 +2,95 @@
 
 All notable changes to TrayTra. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] - 2026-11-27
+
+A new look and dictation features: a floating recording bar, typing the text straight into the app
+you are using, subtitles, custom words, recording sounds and a microphone test. Still fully offline.
+
+### New look
+
+- **Settings redesign:** settings are grouped on rounded cards with on/off switches instead of
+  checkboxes, models are shown as cards, and the window is larger (860×600).
+- **Glass effect** (Settings → General, off by default): see-through tray menu and Settings window
+  with Windows 11 acrylic, tinted with your wallpaper's colour. The tint follows wallpaper changes.
+  Needs Windows 11 22H2 or later.
+- **Pointer lift:** the card, tab or menu item under the pointer rises slightly, and a soft light
+  follows the pointer across Settings cards.
+- **Sharper submenu text:** the tray submenus' text was drawn as a soft bitmap (a shadow effect on
+  the menu box); the shadow now sits behind the box, so the text is as crisp as the main menu.
+
+### Recording bar
+
+A small rounded bar on the main screen while you record (Settings → General → Recording bar):
+
+- the mode in the tray icon's colour (red mic, blue PC sound, purple both), the time, and a live
+  voice level;
+- **Pause / Resume**, **Stop** and **Cancel** buttons, with their shortcuts in the tooltips;
+- after Stop: *Finishing…* or *Transcribing 64 %*, then *Saved* (click it to open the transcript),
+  *No speech found* or *Discarded*, and it fades away;
+- it never takes the keyboard focus, so you keep typing in your app, and it is not in the taskbar
+  or Alt+Tab;
+- position: bottom centre (default), top centre, bottom right or top right. On/off also in the tray
+  menu → Quick Toggles.
+
+### Dictation: type the text into your app
+
+Settings → Output → *Type the text into the app I was using* (off by default; also in Quick Toggles):
+
+- the words (no header or timestamps) are typed where your cursor was when the recording started,
+  using the clipboard and Ctrl+V; whatever you had copied is put back afterwards;
+- only into that same window: if you switched to another one meanwhile, nothing is typed, the text
+  is left on the clipboard and a notification says so;
+- if you stopped from the tray menu, the window gets the focus back first;
+- waits until Ctrl/Alt/Shift/Win are released, so Ctrl+V never becomes another shortcut;
+- Windows doesn't allow typing into apps run as administrator.
+
+### Subtitles (.srt)
+
+Settings → Output → *Also save subtitles (.srt)* (off by default; also in Quick Toggles). The `.srt`
+gets the same name as the `.txt`:
+
+- at most two lines of 42 characters per subtitle;
+- long stretches of speech are split at sentence ends, then by words, and the time is shared out by
+  length;
+- very short subtitles stay on screen for at least 0.8 s, unless the next one starts sooner;
+- in Both mode each subtitle starts with the speaker, e.g. `[Me]`.
+
+### Custom words
+
+Settings → Transcription → *Custom words*, one entry per line:
+
+- `TrayTra`: spelled your way, whatever capitals the model used;
+- `tray tra => TrayTra` (or `->`): what the model writes, then what you want;
+- whole words only, any spacing; all entries are applied in one pass, longest first, so a
+  replacement is never replaced again;
+- a lower-case replacement at the start of a sentence gets a capital (`gonna => going to`);
+- works for Devanagari too;
+- the box shows how many entries are in use and which lines were skipped and why.
+
+### Sounds and microphone test
+
+- **Sounds** (Settings → Notifications & Sounds, on by default): a short rising sound when a
+  recording starts, falling when it stops, low when it is cancelled. Volume slider and Listen
+  buttons. The stop and cancel sounds play after the devices are closed, so they are never
+  recorded. On/off also in Quick Toggles.
+- **Microphone test** (Settings → Audio): a live level bar for the microphone selected there,
+  the loudest level in dB and a verdict (too quiet, good, too loud). It stops by itself after 15 s,
+  or when you leave the page; nothing is recorded or saved.
+
+### Tray menu
+
+- The status line shows the speech model while recording, *Starting…* while the devices open, and
+  *Saving transcript…* at the end.
+- Quick Toggles: *Type into the active app*, *Subtitles (.srt)*, *Recording bar* and *Sounds* are new.
+
+### Tests
+
+- **C#:** 168 tests (new: custom words parsing, new settings and their defaults, Settings-window
+  merge of the word list, the pipe contract with custom words and subtitles).
+- **Python:** 141 tests (new: custom-word matching, including whole words, Devanagari and
+  one-pass replacement; subtitle cues, timing and line length; plain text for typing).
+
 ## [0.2.0] - 2026-11-22
 
 Three new languages (Hindi, Hinglish, Auto-detect), a model manager, 1.3-1.6x faster

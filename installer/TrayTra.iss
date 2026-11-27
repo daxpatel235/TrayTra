@@ -9,7 +9,7 @@
 ; model catalog; languages can also be added or removed later in TrayTra's Settings → Models.
 
 #ifndef AppVersion
-  #define AppVersion "0.2.0"
+  #define AppVersion "0.2.1"
 #endif
 ; x64 or arm64; PublishDir must hold a build for the same architecture.
 #ifndef Arch

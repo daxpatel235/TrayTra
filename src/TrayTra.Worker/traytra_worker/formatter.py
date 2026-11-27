@@ -124,6 +124,79 @@ def _paragraph(para: list[Segment], layout: str, timestamps: str) -> list[str]:
     return out
 
 
+def plain_text(segments: Sequence[Segment], layout: str = "Paragraphs") -> str:
+    """The words only (no header, no timestamps), for pasting into another app. Both mode keeps the
+    speaker labels, so it still reads as a conversation."""
+    return format_transcript(segments, layout, "Off", None).strip()
+
+
+# ---- subtitles (.srt) -------------------------------------------------------------------------
+
+SRT_LINE_CHARS = 42      # common subtitle line length
+SRT_MAX_CHARS = 2 * SRT_LINE_CHARS
+SRT_MAX_SECONDS = 7.0    # a cue longer than this is split
+SRT_MIN_SECONDS = 0.8    # very short cues are stretched (when the next one leaves room)
+
+
+def format_srt_time(seconds: float) -> str:
+    """00:01:02,345"""
+    ms = int(round(max(0.0, seconds) * 1000))
+    return f"{ms // 3_600_000:02d}:{ms // 60_000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def _wrap(text: str, width: int = SRT_LINE_CHARS) -> list[str]:
+    """Greedy word wrap; a single over-long word stays on its own line."""
+    lines: list[str] = []
+    for word in text.split():
+        if lines and len(lines[-1]) + 1 + len(word) <= width:
+            lines[-1] += " " + word
+        else:
+            lines.append(word)
+    return lines
+
+
+def _pieces(text: str) -> list[str]:
+    """Splits a segment's text into cue-sized pieces: sentences first, then by words."""
+    pieces: list[str] = []
+    for sentence in split_sentences(text) or [text.strip()]:
+        lines = _wrap(sentence)
+        for i in range(0, len(lines), 2):  # two lines per cue
+            pieces.append(" ".join(lines[i:i + 2]))
+    return [p for p in pieces if p]
+
+
+def srt_cues(segments: Sequence[Segment]) -> list[tuple[float, float, str]]:
+    """(start, end, text) cues in time order. A long segment is split into pieces whose times are
+    shared out in proportion to their length; speaker labels (Both mode) prefix each cue."""
+    cues: list[tuple[float, float, str]] = []
+    for s in sorted((s for s in segments if s.text and s.text.strip()), key=lambda x: (x.start, x.end)):
+        text = s.text.strip()
+        duration = max(0.0, s.end - s.start)
+        pieces = [text] if len(text) <= SRT_MAX_CHARS and duration <= SRT_MAX_SECONDS else _pieces(text)
+        total = sum(len(p) for p in pieces) or 1
+        t = s.start
+        for p in pieces:
+            end = t + duration * len(p) / total
+            cues.append((t, end, f"[{s.speaker}] {p}" if s.speaker else p))
+            t = end
+    # Give very short cues time to be read, without running into the next cue.
+    for i, (start, end, text) in enumerate(cues):
+        limit = cues[i + 1][0] if i + 1 < len(cues) else start + SRT_MIN_SECONDS
+        if end - start < SRT_MIN_SECONDS:
+            end = max(end, min(start + SRT_MIN_SECONDS, max(limit, end)))
+        cues[i] = (start, max(end, start + 0.001), text)
+    return cues
+
+
+def format_srt(segments: Sequence[Segment]) -> str:
+    """SubRip subtitles: numbered cues, ``start --> end``, at most two lines of text each."""
+    blocks = []
+    for n, (start, end, text) in enumerate(srt_cues(segments), 1):
+        body = "\n".join(_wrap(text)) if len(text) > SRT_LINE_CHARS else text
+        blocks.append(f"{n}\n{format_srt_time(start)} --> {format_srt_time(end)}\n{body}\n")
+    return "\n".join(blocks)
+
+
 def _conversation(segs: list[Segment], layout: str, timestamps: str) -> list[str]:
     out: list[str] = []
     for turn in merge_turns(segs):

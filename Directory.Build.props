@@ -14,7 +14,7 @@
          only the Windows tray app (TrayTra.exe) is built per architecture. -->
     <PlatformTarget>AnyCPU</PlatformTarget>
 
-    <Version>0.2.0</Version>
+    <Version>0.2.1</Version>
     <Product>TrayTra</Product>
     <Company>TrayTra</Company>
     <Copyright>Copyright © 2026 Dax Patel</Copyright>

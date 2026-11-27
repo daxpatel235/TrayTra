@@ -400,7 +400,9 @@ internal sealed class TrackRecorder : IDisposable
                 {
                     _writer.Write(buffer);
                     _bytesWritten += buffer.Length;
-                    if (Rms16(buffer) > SilenceRms)
+                    double rms = Rms16(buffer);
+                    PublishLevel(rms);
+                    if (rms > SilenceRms)
                         Interlocked.Exchange(ref _lastSoundTicks, DateTime.UtcNow.Ticks);
                 }
                 FlushIfDueLocked();
@@ -462,18 +464,33 @@ internal sealed class TrackRecorder : IDisposable
         }
     }
 
-    private static double Rms16(ReadOnlySpan<byte> data)
+    internal static double Rms16(ReadOnlySpan<byte> data) =>
+        AudioLevel.Rms(System.Runtime.InteropServices.MemoryMarshal.Cast<byte, short>(data));
+
+    // ───────────────────────────── level meter ─────────────────────────────
+
+    private long _levelBits;      // the last packet's RMS (a double's bits), written by the audio thread
+    private long _levelAtTicks;   // when it was written
+
+    private void PublishLevel(double rms)
     {
-        var s = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, short>(data);
-        if (s.IsEmpty)
-            return 0;
-        double sum = 0;
-        foreach (short v in s)
+        Interlocked.Exchange(ref _levelBits, BitConverter.DoubleToInt64Bits(rms));
+        Interlocked.Exchange(ref _levelAtTicks, DateTime.UtcNow.Ticks);
+    }
+
+    /// <summary>
+    /// How loud the source is right now, 0–1 (see <see cref="AudioLevel.ToMeter"/>). 0 while paused,
+    /// and when no audio has arrived for a moment (loopback while nothing plays). Any thread.
+    /// </summary>
+    public double Level
+    {
+        get
         {
-            double x = v / 32768.0;
-            sum += x * x;
+            long at = Interlocked.Read(ref _levelAtTicks);
+            if (!_wantCapture || DateTime.UtcNow.Ticks - at > TimeSpan.TicksPerMillisecond * 300)
+                return 0;
+            return AudioLevel.ToMeter(BitConverter.Int64BitsToDouble(Interlocked.Read(ref _levelBits)));
         }
-        return Math.Sqrt(sum / s.Length);
     }
 
     private void OnRecordingStopped(WasapiRecorder from, StoppedEventArgs e)

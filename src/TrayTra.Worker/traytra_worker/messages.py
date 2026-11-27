@@ -21,6 +21,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from traytra_worker.corrections import Rule
+from traytra_worker.corrections import from_wire as corrections_from_wire
+
 
 @dataclass(frozen=True)
 class ModelSpec:
@@ -65,6 +68,7 @@ class OutputSpec:
     include_header: bool = False
     timestamps: str = "Off"  # Off | EveryLine | EveryParagraph
     layout: str = "Paragraphs"  # Paragraphs | SentencePerLine
+    write_srt: bool = False  # also write subtitles (.srt) next to the .txt
 
 
 @dataclass(frozen=True)
@@ -81,6 +85,7 @@ class TranscriptionJob:
     vad_threshold: float = 0.5
     num_threads: int = 4
     live: bool = False  # the recording is still running; follow the files until finish-job
+    corrections: list[Rule] = field(default_factory=list)  # custom words (see corrections.py)
 
     @staticmethod
     def from_wire(d: dict[str, Any]) -> TranscriptionJob:
@@ -97,12 +102,14 @@ class TranscriptionJob:
             vad_threshold=float(d.get("VadThreshold", 0.5)),
             num_threads=int(d.get("NumThreads", 4)),
             live=bool(d.get("Live", False)),
+            corrections=corrections_from_wire(d.get("Corrections")),
             output=OutputSpec(
                 folder=out["Folder"],
                 file_name_pattern=out["FileNamePattern"],
                 include_header=bool(out.get("IncludeHeader", False)),
                 timestamps=out.get("Timestamps", "Off"),
                 layout=out.get("Layout", "Paragraphs"),
+                write_srt=bool(out.get("WriteSrt", False)),
             ),
         )
 
@@ -114,10 +121,14 @@ class TranscriptionResult:
     audio_seconds: float = 0.0
     elapsed_seconds: float = 0.0
     segment_count: int = 0
+    text: str = ""  # the words only (no header/timestamps), for pasting into another app
+    srt_path: str | None = None  # subtitles, when asked for
 
     def to_wire(self) -> dict[str, Any]:
         return {
             "OutputPath": self.output_path,
+            "SrtPath": self.srt_path,
+            "Text": self.text,
             "Preview": self.preview,
             "AudioSeconds": self.audio_seconds,
             "ElapsedSeconds": self.elapsed_seconds,

@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using Microsoft.Win32;
 using Serilog;
 using TrayTra.Audio;
@@ -73,7 +74,62 @@ internal sealed partial class SettingsWindow : Window
         LoadFromSettings();
         _host.Models.Changed += OnModelsChanged;
         ShowPage(page ?? "General");
+
+        if (!Glass.IsSupported)
+        {
+            GlassCheck.IsEnabled = false;
+            GlassHint.Visibility = Visibility.Visible;
+        }
+        // Flipping the switch previews the look at once; Cancel closes the window, so nothing sticks.
+        GlassCheck.Click += (_, _) => ApplyAppearance(GlassCheck.IsChecked == true, LiveDarkTheme());
+        // The backdrop needs the window handle; WPF's Fluent theme sets its own (Mica) while loading.
+        Loaded += (_, _) => RefreshAppearance(_host.GetSettingsCopy().General);
     }
+
+    // ───────────────────────────── Look ─────────────────────────────
+
+    private bool LiveDarkTheme() => Glass.IsDark(_host.GetSettingsCopy().General.Theme);
+
+    /// <summary>Applies the saved look (after Apply, or when the Windows theme or wallpaper changes).</summary>
+    public void RefreshAppearance(GeneralSettings applied) => ApplyAppearance(applied.GlassEffect, Glass.IsDark(applied.Theme));
+
+    /// <summary>
+    /// Glass: acrylic backdrop, the wallpaper's colour over it and a light/dark veil for readable text,
+    /// with brighter, see-through cards. Otherwise WPF's default Mica, with Windows 11 Settings-style cards.
+    /// </summary>
+    private void ApplyAppearance(bool glass, bool dark)
+    {
+        glass &= Glass.IsSupported;
+        Glass.SetWindowBackdrop(this, glass);
+        GlassTint.Background = glass ? Glass.Tint(dark ? (byte)0x50 : (byte)0x40) : null;
+        GlassVeil.Background = glass ? Solid(dark ? 0x40000000u : 0x50FFFFFFu) : null;
+
+        Resources["CardBackground"] = Solid(dark ? (glass ? 0x1CFFFFFFu : 0x0FFFFFFFu) : (glass ? 0x8CFFFFFFu : 0xB3FFFFFFu));
+        // Glass cards get a light top edge (the "specular" rim); plain cards a hairline border.
+        Resources["CardEdge"] = glass
+            ? Gradient(dark ? 0x70FFFFFFu : 0xFFFFFFFFu, dark ? 0x14FFFFFFu : 0x66FFFFFFu)
+            : Solid(dark ? 0x19FFFFFFu : 0x14000000u);
+        Resources["DividerBrush"] = Solid(dark ? 0x1AFFFFFFu : 0x14000000u);
+        Resources["CardTitleBrush"] = Solid(dark ? 0xB3FFFFFFu : 0x99000000u);
+        Resources["SwitchOffBorder"] = Solid(dark ? 0xCCFFFFFFu : 0x9A000000u);
+        Resources["SwitchOffKnob"] = Solid(dark ? 0xCCFFFFFFu : 0x9A000000u);
+    }
+
+    private static SolidColorBrush Solid(uint argb)
+    {
+        var b = new SolidColorBrush(Argb(argb));
+        b.Freeze();
+        return b;
+    }
+
+    private static LinearGradientBrush Gradient(uint top, uint bottom)
+    {
+        var b = new LinearGradientBrush(Argb(top), Argb(bottom), 90);
+        b.Freeze();
+        return b;
+    }
+
+    private static Color Argb(uint v) => Color.FromArgb((byte)(v >> 24), (byte)(v >> 16), (byte)(v >> 8), (byte)v);
 
     /// <summary>Selects a tab, e.g. "About". Unknown names are ignored.</summary>
     public void ShowPage(string? page)
@@ -92,6 +148,7 @@ internal sealed partial class SettingsWindow : Window
         foreach (var (name, el) in _pages)
             el.Visibility = name == tag ? Visibility.Visible : Visibility.Collapsed;
         PageScroller.ScrollToTop();
+        if (tag != "Audio") StopMicTest(); // the microphone is open only while you look at the meter
         if (tag == "Models") RefreshModels();
         if (tag == "Advanced") RefreshTempSummary();
     }
@@ -113,6 +170,13 @@ internal sealed partial class SettingsWindow : Window
             new Choice(TrayClickAction.OpenLastTranscript, "Open the last transcript"),
             new Choice(TrayClickAction.ToggleMic, "Start / stop Mic"),
             new Choice(TrayClickAction.None, "Do nothing"),
+        };
+        PillPositionCombo.ItemsSource = new[]
+        {
+            new Choice(PillPosition.BottomCenter, "Bottom centre"),
+            new Choice(PillPosition.TopCenter, "Top centre"),
+            new Choice(PillPosition.BottomRight, "Bottom right"),
+            new Choice(PillPosition.TopRight, "Top right"),
         };
         LeftClickCombo.ItemsSource = clicks;
         DoubleClickCombo.ItemsSource = clicks.Where(c => (TrayClickAction)c.Value! != TrayClickAction.ShowMenu).ToArray();
@@ -151,6 +215,8 @@ internal sealed partial class SettingsWindow : Window
         RebindData();
         AutostartCheck.IsChecked = Autostart.IsEnabled;
         LoadMicrophones();
+        CustomWordsBox.Text = string.Join(Environment.NewLine, _edit.Transcription.CustomWords);
+        UpdateCustomWordsStatus();
     }
 
     /// <summary>Refreshes only the data-bound controls (keeps unsaved mic/autostart choices).</summary>
@@ -194,6 +260,7 @@ internal sealed partial class SettingsWindow : Window
 
         _edit.Audio.MicrophoneDeviceId = MicCombo.SelectedValue is string id && id.Length > 0 ? id : null;
         _edit.Audio.OutputDeviceId = OutputCombo.SelectedValue is string oid && oid.Length > 0 ? oid : null;
+        _edit.Transcription.CustomWords = CustomWordLines().ToList();
         SettingsStore.Normalize(_edit);
 
         try
@@ -232,6 +299,7 @@ internal sealed partial class SettingsWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        StopMicTest();
         _host.SuspendShortcuts(false); // in case a key box still had focus
         _host.Models.Changed -= OnModelsChanged; // downloads keep running in the app
         base.OnClosed(e);
@@ -273,6 +341,113 @@ internal sealed partial class SettingsWindow : Window
         _edit.Shortcuts = new ShortcutSettings { AllPaused = paused };
         RebindData();
         StatusText.Text = "Shortcuts reset. Click Save or Apply to use them.";
+    }
+
+    // ───────────────────────────── Audio tab: microphone test ─────────────────────────────
+
+    private static readonly TimeSpan MicTestLength = TimeSpan.FromSeconds(15);
+    private MicTester? _micTest;
+    private System.Windows.Threading.DispatcherTimer? _micTimer;
+    private DateTime _micTestStarted;
+    private bool _micTestOpening;
+
+    private async void MicTest_Click(object sender, RoutedEventArgs e)
+    {
+        // async void: a button handler; every exception is handled here.
+        if (_micTest is not null || _micTestOpening)
+        {
+            StopMicTest();
+            return;
+        }
+        _micTestOpening = true;
+        MicTestButton.IsEnabled = false;
+        string? id = MicCombo.SelectedValue is string s && s.Length > 0 ? s : null; // the choice shown, saved or not
+        try
+        {
+            var tester = await MicTester.StartAsync(id);
+            if (!IsLoaded || !_micTestOpening)
+            {
+                tester.Dispose(); // closed or stopped meanwhile
+                return;
+            }
+            _micTest = tester;
+            _micTestStarted = DateTime.UtcNow;
+            MicTestButton.Content = "Stop";
+            MicTestText.Text = $"Listening to {tester.DeviceName}…";
+            _micTimer ??= new System.Windows.Threading.DispatcherTimer(TimeSpan.FromMilliseconds(50),
+                System.Windows.Threading.DispatcherPriority.Render, (_, _) => UpdateMicMeter(), Dispatcher);
+            _micTimer.Start();
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Microphone test failed");
+            MicTestText.Text = "Couldn't open the microphone: " + ex.Message;
+        }
+        finally
+        {
+            _micTestOpening = false;
+            MicTestButton.IsEnabled = true;
+        }
+    }
+
+    private double _micShown;
+
+    private void UpdateMicMeter()
+    {
+        if (_micTest is not { } t)
+            return;
+        double level = t.Level;
+        _micShown = level > _micShown ? level : _micShown * 0.85 + level * 0.15;
+        MicLevelBar.Width = 220 * Math.Clamp(_micShown, 0, 1);
+        double peak = t.PeakDb;
+        string verdict = peak < -50 ? "Very quiet: is the right microphone selected, and not muted?"
+            : peak < -38 ? "Quiet, but usable: TrayTra boosts quiet speech for voice detection."
+            : peak > -3 ? "Very loud: it may distort. Lower the microphone level in Windows sound settings."
+            : "Good level.";
+        MicTestText.Text = $"Listening to {t.DeviceName} · loudest {peak:0} dB · {verdict}";
+        if (DateTime.UtcNow - _micTestStarted > MicTestLength)
+            StopMicTest();
+    }
+
+    private void StopMicTest()
+    {
+        _micTestOpening = false;
+        _micTimer?.Stop();
+        if (_micTest is { } t)
+        {
+            _micTest = null;
+            t.Dispose();
+            MicTestText.Text = MicTestText.Text.Replace("Listening to", "Tested");
+        }
+        MicTestButton.Content = "Test";
+        MicLevelBar.Width = 0;
+        _micShown = 0;
+    }
+
+    // ───────────────────────────── Transcription tab: custom words ─────────────────────────────
+
+    private IEnumerable<string> CustomWordLines() =>
+        CustomWordsBox.Text.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
+
+    private void CustomWordsBox_TextChanged(object sender, TextChangedEventArgs e) => UpdateCustomWordsStatus();
+
+    private void UpdateCustomWordsStatus()
+    {
+        if (CustomWordsStatus is null)
+            return;
+        var rules = Core.Text.CustomWords.Parse(CustomWordLines(), out var problems);
+        int fixes = rules.Count(r => !string.Equals(r.From, r.To, StringComparison.Ordinal));
+        string summary = rules.Count == 0 ? "No custom words yet."
+            : $"{rules.Count} entr{(rules.Count == 1 ? "y" : "ies")}: {rules.Count - fixes} spelling, {fixes} replacement{(fixes == 1 ? "" : "s")}. Used from the next recording.";
+        CustomWordsStatus.Text = problems.Count == 0 ? summary : summary + "\n" + string.Join("\n", problems.Take(4));
+    }
+
+    // ───────────────────────────── Sounds ─────────────────────────────
+
+    private void PreviewSound_Click(object sender, RoutedEventArgs e)
+    {
+        if ((string?)((FrameworkElement)sender).Tag is { } tag && Enum.TryParse<SoundCue>(tag, out var cue))
+            Sounds.Play(cue, Math.Max(5, _edit.Sounds.Volume));
     }
 
     // ───────────────────────────── Notifications tab ─────────────────────────────
@@ -364,7 +539,7 @@ internal sealed partial class SettingsWindow : Window
         {
             Text = "Coming later: speaker labels (diarization) models.",
             Style = (Style)FindResource("Hint"),
-            Margin = new Thickness(0, 6, 0, 0),
+            Margin = new Thickness(2, 0, 0, 18),
         });
     }
 
@@ -403,14 +578,16 @@ internal sealed partial class SettingsWindow : Window
                 break;
         }
 
-        var row = new Grid { Margin = new Thickness(0, 6, 0, 8) };
+        var row = new Grid { Margin = new Thickness(0, 12, 0, 12) };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Grid.SetColumn(buttons, 1);
         buttons.Margin = new Thickness(12, 0, 0, 0);
         row.Children.Add(text);
         row.Children.Add(buttons);
-        return row;
+        var card = new Border { Child = row, Margin = new Thickness(0, 0, 0, 12) }; // tighter than the Card style
+        card.SetResourceReference(StyleProperty, "Card");
+        return card;
     }
 
     private static Button ModelButton(string label, Action onClick)

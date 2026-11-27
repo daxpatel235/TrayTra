@@ -43,14 +43,40 @@ public sealed class AppSettings
     public TranscriptionSettings Transcription { get; set; } = new();
     public OutputSettings Output { get; set; } = new();
     public NotificationSettings Notifications { get; set; } = new();
+    public SoundSettings Sounds { get; set; } = new();
     public AdvancedSettings Advanced { get; set; } = new();
 }
 
 public sealed class GeneralSettings
 {
     public ThemePreference Theme { get; set; } = ThemePreference.FollowWindows;
+
+    /// <summary>
+    /// See-through "glass" menus and Settings window, tinted with the wallpaper's colour (Windows 11
+    /// acrylic; macOS vibrancy). On by default on macOS, where it is the system look; an opt-in elsewhere.
+    /// </summary>
+    public bool GlassEffect { get; set; } = OperatingSystem.IsMacOS();
+
     public TrayClickAction LeftClick { get; set; } = TrayClickAction.ShowMenu;
     public TrayClickAction DoubleClick { get; set; } = TrayClickAction.OpenTranscriptsFolder;
+
+    /// <summary>
+    /// A small floating bar while recording: mode, time, voice level and pause/stop/cancel buttons,
+    /// then "Transcribing…" and "Saved". It never takes the keyboard focus from the app you type in.
+    /// </summary>
+    public bool ShowRecordingPill { get; set; } = true;
+    public PillPosition PillPosition { get; set; } = PillPosition.BottomCenter;
+}
+
+/// <summary>Where the recording bar appears, on the screen with the mouse pointer.</summary>
+public enum PillPosition { BottomCenter, TopCenter, BottomRight, TopRight }
+
+/// <summary>Short sounds when a recording starts, stops or is cancelled.</summary>
+public sealed class SoundSettings
+{
+    public bool Enabled { get; set; } = true;
+    /// <summary>0–100.</summary>
+    public int Volume { get; set; } = 50;
 }
 
 public sealed class ShortcutSettings
@@ -114,6 +140,12 @@ public sealed class TranscriptionSettings
     /// <summary>Speaker label for the device (system audio) track in Both-mode transcripts.</summary>
     public string DeviceLabel { get; set; } = "Device";
 
+    /// <summary>
+    /// Custom words, one entry per line: "TrayTra" (spelled your way) or "tray tra =&gt; TrayTra"
+    /// (what the model writes =&gt; what you want). See <see cref="Text.CustomWords"/>.
+    /// </summary>
+    public List<string> CustomWords { get; set; } = new();
+
     /// <summary>Seconds the worker stays alive (model loaded) after its last job.</summary>
     public int WorkerIdleTimeoutSeconds { get; set; } = 60;
 
@@ -142,6 +174,15 @@ public sealed class OutputSettings
     // After-save actions (SPEC §5). The "Transcript saved" notification is in NotificationSettings.
     public bool OpenFileAfterSave { get; set; }
     public bool CopyToClipboard { get; set; }
+
+    /// <summary>
+    /// Type the text into the app you were in when the recording started (dictation). Only when that
+    /// app is still in front; otherwise the text is put on the clipboard instead.
+    /// </summary>
+    public bool PasteIntoActiveWindow { get; set; }
+
+    /// <summary>Also save subtitles (.srt) with the same name as the transcript.</summary>
+    public bool SaveSrt { get; set; }
 }
 
 /// <summary>What a notification is about; each kind except <see cref="Always"/> can be switched off.</summary>

@@ -169,7 +169,7 @@ Left-click and double-click actions are configurable. Tray toggles and Settings 
 
 ## 7. Settings window (the only window)
 
-- Small, fixed-size window (around 760 × 520). Opens centered or near the tray. **Only one instance.** Closing it (X / Esc) closes only the window; the app stays in the tray. It doesn't stay in memory after closing.
+- Small, fixed-size window (around 860 × 600), settings grouped on cards with on/off switches. Opens centered or near the tray. **Only one instance.** Closing it (X / Esc) closes only the window; the app stays in the tray. It doesn't stay in memory after closing.
 - Left-side tab list, content on the right, `[Save] [Cancel] [Apply]` at the bottom. Most changes apply live.
 - **Theme: Light / Dark / Follow Windows** (in General). Applies to the window and tray icon variant.
 

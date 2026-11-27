@@ -26,12 +26,17 @@
     "VadThreshold": 0.4,
     "NumThreads": 6,
     "Live": false,
+    "Corrections": [
+      { "From": "TrayTra", "To": "TrayTra" },
+      { "From": "tray tra", "To": "TrayTra" }
+    ],
     "Output": {
       "Folder": "C:\\out",
       "FileNamePattern": "x_{mode}",
       "IncludeHeader": true,
       "Timestamps": "EveryLine",
-      "Layout": "Paragraphs"
+      "Layout": "Paragraphs",
+      "WriteSrt": true
     }
   }
 }

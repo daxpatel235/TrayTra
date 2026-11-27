@@ -84,7 +84,9 @@ public partial class App : Application
 
     private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
     {
-        if (e.Category is UserPreferenceCategory.General or UserPreferenceCategory.VisualStyle)
+        if (e.Category is UserPreferenceCategory.Desktop)
+            Glass.InvalidateWallpaper(); // the glass tint follows the wallpaper
+        if (e.Category is UserPreferenceCategory.General or UserPreferenceCategory.VisualStyle or UserPreferenceCategory.Desktop)
             _tray?.OnSystemThemeChanged();
     }
 

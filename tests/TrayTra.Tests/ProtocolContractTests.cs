@@ -36,6 +36,7 @@ public class ProtocolContractTests
             VadModelPath = @"C:\m\silero-vad\silero_vad.onnx",
             VadThreshold = 0.4,
             NumThreads = 6,
+            Corrections = TrayTra.Core.Text.CustomWords.Parse(new[] { "TrayTra", "tray tra => TrayTra" }),
             Output = new OutputSpec
             {
                 Folder = @"C:\out",
@@ -43,6 +44,7 @@ public class ProtocolContractTests
                 IncludeHeader = true,
                 Timestamps = TimestampMode.EveryLine,
                 Layout = TextLayout.Paragraphs,
+                WriteSrt = true,
             },
         };
 
@@ -78,9 +80,11 @@ public class ProtocolContractTests
     [Fact]
     public void Python_job_done_with_unicode_preview_and_no_output_is_understood()
     {
-        const string withFile = "{\"type\":\"job-done\",\"JobId\":\"j1\",\"Result\":{\"OutputPath\":\"C:\\\\T\\\\a.txt\",\"Preview\":\"मेरा favourite…\",\"AudioSeconds\":20.0,\"ElapsedSeconds\":4.4,\"SegmentCount\":2}}";
+        const string withFile = "{\"type\":\"job-done\",\"JobId\":\"j1\",\"Result\":{\"OutputPath\":\"C:\\\\T\\\\a.txt\",\"SrtPath\":\"C:\\\\T\\\\a.srt\",\"Text\":\"मेरा favourite\\n\\nline\",\"Preview\":\"मेरा favourite…\",\"AudioSeconds\":20.0,\"ElapsedSeconds\":4.4,\"SegmentCount\":2}}";
         var done = Assert.IsType<JobDoneMessage>(JsonSerializer.Deserialize<PipeMessage>(withFile, MessageChannel.WireOptions));
         Assert.Equal(@"C:\T\a.txt", done.Result.OutputPath);
+        Assert.Equal(@"C:\T\a.srt", done.Result.SrtPath);
+        Assert.Equal("मेरा favourite\n\nline", done.Result.Text);
         Assert.Equal("मेरा favourite…", done.Result.Preview);
         Assert.Equal(2, done.Result.SegmentCount);
 

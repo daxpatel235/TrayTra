@@ -21,6 +21,10 @@ shows who said what (`[Me]` / `[Device]`), in time order. Transcription runs whi
 text is ready about a second after you stop. If the PC crashes mid-recording, the audio is kept and
 can be transcribed at the next start.
 
+A small floating bar shows the recording time and your voice level, with pause/stop/cancel buttons.
+TrayTra can type the text straight into the app you were using (dictation), save subtitles (`.srt`)
+next to the transcript, and fix names and terms with your own list of custom words.
+
 ## Languages
 
 Pick a model in the tray menu → **Models**. Each one is downloaded once, then works offline.
@@ -56,8 +60,8 @@ From the GitHub *Releases* page, get the setup for your PC and run it:
 
 | Your PC | Setup |
 |---|---|
-| Windows 10 / 11, Intel or AMD (x64) | `TrayTra-Setup-0.2.0-x64.exe` |
-| Windows 11 on ARM (ARM64) | `TrayTra-Setup-0.2.0-arm64.exe` |
+| Windows 10 / 11, Intel or AMD (x64) | `TrayTra-Setup-0.2.1-x64.exe` |
+| Windows 11 on ARM (ARM64) | `TrayTra-Setup-0.2.1-arm64.exe` |
 
 Not sure? *Settings* → *System* → *About* → *System type* says "x64-based processor" or
 "ARM-based processor". Setup asks which languages to download; you can add or remove them later in
@@ -168,6 +172,19 @@ protected your PC" → *More info* → *Run anyway*.
   or Auto-detect. A model that isn't downloaded yet shows *download…* and opens *Settings → Models*.
 - Tray icon: the TrayTra logo (blue on white) when idle; red while recording the mic, blue for
   device, purple for both, orange while transcribing.
+- **Recording bar:** while recording, a small bar on the main screen shows the mode, the time and
+  your voice level, with Pause, Stop and Cancel buttons. After you stop it shows *Transcribing…*,
+  then *Saved* (click to open the transcript). It never takes the keyboard focus. Position and
+  on/off: Settings → General.
+- **Type into the active app** (Settings → Output, off by default): the transcript's words are typed
+  where your cursor was when the recording started, and your clipboard is put back afterwards. If
+  you switched windows meanwhile, the text is left on the clipboard instead. Windows doesn't allow
+  typing into apps run as administrator.
+- **Subtitles** (Settings → Output): also save a `.srt` with the same name as the `.txt`.
+- **Custom words** (Settings → Transcription): one per line, either a word spelled your way
+  (`TrayTra`) or a fix (`tray tra => TrayTra`). Whole words, any capitals.
+- **Sounds:** short sounds when a recording starts, stops or is cancelled (Settings → Notifications
+  & Sounds, with volume). **Microphone test** with a level meter: Settings → Audio.
 - **Device mode** records the Windows default output (followed if you switch to headphones
   mid-recording) or the output chosen in the tray menu → *Capture From* / Settings → Audio. While
   nothing plays, silence is recorded, so timestamps stay right.
