@@ -25,6 +25,38 @@ A small floating bar shows the recording time and your voice level, with pause/s
 TrayTra can type the text straight into the app you were using (dictation), save subtitles (`.srt`)
 next to the transcript, and fix names and terms with your own list of custom words.
 
+## Screenshots
+
+**Recording bar:** time, voice level and pause / stop / cancel while you record, then the result.
+
+<p>
+  <img src="docs/screenshots/recording-bar.png" alt="Recording bar while recording the PC's sound" height="70">
+  <img src="docs/screenshots/recording-bar-transcribing.png" alt="Recording bar while finishing the transcript" height="70">
+  <img src="docs/screenshots/recording-bar-saved.png" alt="Recording bar after the transcript is saved" height="70">
+</p>
+
+**Tray menu** with the optional glass look (a strong blur of what's behind, like macOS):
+
+<img src="docs/screenshots/tray-menu.png" alt="TrayTra tray menu with Quick Toggles, glass look" width="520">
+
+**Settings**, in dark and light, with the glass look:
+
+<p>
+  <img src="docs/screenshots/settings-glass-dark.png" alt="Settings, General page, dark glass" width="49%">
+  <img src="docs/screenshots/settings-glass-light.png" alt="Settings, General page, light glass" width="49%">
+</p>
+
+<details>
+<summary>More Settings pages</summary>
+
+| Custom words | After saving: subtitles, typing into your app |
+|---|---|
+| <img src="docs/screenshots/settings-custom-words.png" alt="Custom words list"> | <img src="docs/screenshots/settings-output.png" alt="Output page"> |
+| **Sounds** | **Models** |
+| <img src="docs/screenshots/settings-sounds.png" alt="Notifications and sounds page"> | <img src="docs/screenshots/settings-models.png" alt="Models page"> |
+
+</details>
+
 ## Languages
 
 Pick a model in the tray menu → **Models**. Each one is downloaded once, then works offline.
@@ -172,6 +204,9 @@ protected your PC" → *More info* → *Run anyway*.
   or Auto-detect. A model that isn't downloaded yet shows *download…* and opens *Settings → Models*.
 - Tray icon: the TrayTra logo (blue on white) when idle; red while recording the mic, blue for
   device, purple for both, orange while transcribing.
+- **Glass look** (Settings → General, off by default, Windows 11 22H2 or later): the tray menu, its
+  submenus and the recording bar become real glass, a strong blur of whatever is behind them with
+  a light tint and a bright edge, like macOS; the Settings window uses Windows' acrylic.
 - **Recording bar:** while recording, a small bar on the main screen shows the mode, the time and
   your voice level, with Pause, Stop and Cancel buttons. After you stop it shows *Transcribing…*,
   then *Saved* (click to open the transcript). It never takes the keyboard focus. Position and

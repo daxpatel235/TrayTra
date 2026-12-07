@@ -123,19 +123,111 @@ internal static partial class Glass
 
     // ───────────────────────────── Windows ─────────────────────────────
 
+    // ───────────────────────────── The glass itself ─────────────────────────────
+    //
+    // Windows' own acrylic backdrop (DWMSBT_TRANSIENTWINDOW) has a fixed, fairly opaque grey tint, so
+    // it reads as frosted plastic rather than glass. TrayTra uses DWM's blur-behind accent instead
+    // (SetWindowCompositionAttribute, ACCENT_ENABLE_ACRYLICBLURBEHIND): the same strong blur, but the
+    // tint strength is ours, so colours behind the window glow through like macOS vibrancy. The tint
+    // is a neutral light/dark base with a little of the wallpaper's colour mixed in.
+
+    /// <summary>How strongly the glass is tinted: menus are lighter, the Settings window a bit denser for long reading.</summary>
+    public enum Density { Menu, Window }
+
+    /// <summary>The glass tint as AABBGGRR (what the accent policy expects).</summary>
+    private static uint AccentTint(bool dark, Density density)
+    {
+        var wall = WallpaperColor();
+        Color baseColor = dark ? Color.FromRgb(0x1C, 0x1C, 0x20) : Color.FromRgb(0xF6, 0xF6, 0xF8);
+        double mix = dark ? 0.22 : 0.12;
+        byte r = (byte)(baseColor.R + (wall.R - baseColor.R) * mix);
+        byte g = (byte)(baseColor.G + (wall.G - baseColor.G) * mix);
+        byte b = (byte)(baseColor.B + (wall.B - baseColor.B) * mix);
+        byte a = (dark, density) switch
+        {
+            (true, Density.Menu) => 0x78,
+            (true, Density.Window) => 0x88,
+            (false, Density.Menu) => 0x9C,
+            _ => 0xAC,
+        };
+        return (uint)a << 24 | (uint)b << 16 | (uint)g << 8 | r;
+    }
+
+    /// <summary>The bright hairline around glass, like the edge light on macOS windows and menus.</summary>
+    public static Brush Rim(bool dark)
+    {
+        var brush = new LinearGradientBrush(
+            Color.FromArgb(dark ? (byte)0x5A : (byte)0xE6, 255, 255, 255),
+            Color.FromArgb(dark ? (byte)0x1A : (byte)0x73, 255, 255, 255), 90);
+        brush.Freeze();
+        return brush;
+    }
+
+    private static void SetAccent(IntPtr hwnd, int state, uint tint)
+    {
+        var policy = new AccentPolicy { AccentState = state, GradientColor = tint };
+        int size = Marshal.SizeOf<AccentPolicy>();
+        IntPtr data = Marshal.AllocHGlobal(size);
+        try
+        {
+            Marshal.StructureToPtr(policy, data, false);
+            var attribute = new WindowCompositionAttribData { Attribute = WCA_ACCENT_POLICY, Data = data, SizeOfData = size };
+            SetWindowCompositionAttribute(hwnd, ref attribute);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(data);
+        }
+    }
+
+    /// <summary>Strong blur behind <paramref name="hwnd"/>, rounded corners, light or dark frame.</summary>
+    private static void ApplyGlass(IntPtr hwnd, HwndSource? source, bool dark, Density density)
+    {
+        if (source is not null)
+            source.CompositionTarget.BackgroundColor = Colors.Transparent;
+        var margins = new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+        DwmExtendFrameIntoClientArea(hwnd, ref margins);
+        int value = DWMSBT_NONE; // our accent replaces the system backdrop
+        DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ref value, sizeof(int));
+        value = dark ? 1 : 0;
+        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref value, sizeof(int));
+        value = DWMWCP_ROUND;
+        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref value, sizeof(int));
+        SetAccent(hwnd, ACCENT_ENABLE_ACRYLICBLURBEHIND, AccentTint(dark, density));
+    }
+
     /// <summary>
-    /// Acrylic (blurs what is behind the window) when <paramref name="glass"/> is on, otherwise Mica,
-    /// which WPF's Fluent theme uses by default. Call after the window has a handle.
+    /// Glass behind a whole window when <paramref name="glass"/> is on, otherwise Mica, which WPF's
+    /// Fluent theme uses by default. Call after the window has a handle (again when the theme or
+    /// wallpaper changes).
     /// </summary>
-    public static void SetWindowBackdrop(Window window, bool glass)
+    public static void SetWindowBackdrop(Window window, bool glass, bool dark)
     {
         if (!IsSupported)
             return;
         var hwnd = new WindowInteropHelper(window).Handle;
-        if (hwnd == IntPtr.Zero)
+        if (hwnd == IntPtr.Zero || HwndSource.FromHwnd(hwnd) is not { } source)
             return;
-        int type = glass ? DWMSBT_TRANSIENTWINDOW : DWMSBT_MAINWINDOW;
-        DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ref type, sizeof(int));
+
+        if (glass)
+        {
+            // A window with a title bar gets Windows' own acrylic: DWM doesn't draw the blur-behind
+            // accent under such windows (it does for menus and the recording bar).
+            source.CompositionTarget.BackgroundColor = Colors.Transparent;
+            var margins = new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+            DwmExtendFrameIntoClientArea(hwnd, ref margins);
+            int value = dark ? 1 : 0;
+            DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref value, sizeof(int));
+            SetAccent(hwnd, ACCENT_DISABLED, 0);
+            value = DWMSBT_TRANSIENTWINDOW;
+            DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ref value, sizeof(int));
+        }
+        else
+        {
+            SetAccent(hwnd, ACCENT_DISABLED, 0);
+            int type = DWMSBT_MAINWINDOW;
+            DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ref type, sizeof(int));
+        }
     }
 
     // ───────────────────────────── Tray menu ─────────────────────────────
@@ -168,17 +260,19 @@ internal static partial class Glass
 
         if (glass)
         {
-            var tint = Tint(state.Dark ? (byte)0x30 : (byte)0x40);
-            menu.Background = tint;
-            menu.Resources["FlyoutBackground"] = tint;           // submenus
-            menu.Resources["FlyoutBorderBrush"] = Brushes.Transparent; // DWM draws the edge
-            menu.BorderThickness = new Thickness(0);
+            // The glass (blur + tint) is the window itself; WPF only adds the bright rim on top.
+            menu.Background = Brushes.Transparent;
+            menu.Resources["FlyoutBackground"] = Brushes.Transparent; // submenus
+            menu.Resources["FlyoutBorderBrush"] = Rim(state.Dark);
+            menu.BorderBrush = Rim(state.Dark);
+            menu.BorderThickness = new Thickness(1);
         }
         else
         {
             menu.ClearValue(Control.BackgroundProperty);
             menu.Resources.Remove("FlyoutBackground");
             menu.Resources.Remove("FlyoutBorderBrush");
+            menu.ClearValue(Control.BorderBrushProperty);
             menu.ClearValue(Control.BorderThicknessProperty);
         }
 
@@ -252,21 +346,21 @@ internal static partial class Glass
             s.ShadowBacking.Visibility = glass ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    /// <summary>Acrylic behind a popup window, with DWM's rounded corners and shadow.</summary>
+    /// <summary>Glass behind a small borderless window (the recording bar), with rounded corners and shadow.</summary>
+    public static void MakeWindowGlass(Window window, bool dark)
+    {
+        if (!IsSupported)
+            return;
+        var hwnd = new WindowInteropHelper(window).Handle;
+        if (hwnd != IntPtr.Zero)
+            ApplyGlass(hwnd, HwndSource.FromHwnd(hwnd), dark, Density.Menu);
+    }
+
+    /// <summary>Glass behind a menu or submenu window, with DWM's rounded corners and shadow.</summary>
     private static void MakeGlass(Visual visual, bool dark)
     {
-        if (PresentationSource.FromVisual(visual) is not HwndSource source)
-            return;
-        var hwnd = source.Handle;
-        source.CompositionTarget.BackgroundColor = Colors.Transparent;
-        var margins = new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
-        DwmExtendFrameIntoClientArea(hwnd, ref margins);
-        int value = dark ? 1 : 0;
-        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref value, sizeof(int));
-        value = DWMWCP_ROUND;
-        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref value, sizeof(int));
-        value = DWMSBT_TRANSIENTWINDOW;
-        DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ref value, sizeof(int));
+        if (PresentationSource.FromVisual(visual) is HwndSource source)
+            ApplyGlass(source.Handle, source, dark, Density.Menu);
     }
 
     // ───────────────────────────── DWM ─────────────────────────────
@@ -275,8 +369,33 @@ internal static partial class Glass
     private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     private const int DWMWA_SYSTEMBACKDROP_TYPE = 38;
     private const int DWMWCP_ROUND = 2;
+    private const int DWMSBT_NONE = 1;
     private const int DWMSBT_MAINWINDOW = 2;      // Mica
     private const int DWMSBT_TRANSIENTWINDOW = 3; // Acrylic
+
+    private const int WCA_ACCENT_POLICY = 19;
+    private const int ACCENT_DISABLED = 0;
+    private const int ACCENT_ENABLE_ACRYLICBLURBEHIND = 4;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AccentPolicy
+    {
+        public int AccentState;
+        public int AccentFlags;
+        public uint GradientColor; // AABBGGRR
+        public int AnimationId;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowCompositionAttribData
+    {
+        public int Attribute;
+        public IntPtr Data;
+        public int SizeOfData;
+    }
+
+    [LibraryImport("user32.dll")]
+    private static partial int SetWindowCompositionAttribute(IntPtr hwnd, ref WindowCompositionAttribData data);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct MARGINS

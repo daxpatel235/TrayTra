@@ -100,14 +100,24 @@ internal sealed partial class SettingsWindow : Window
     private void ApplyAppearance(bool glass, bool dark)
     {
         glass &= Glass.IsSupported;
-        Glass.SetWindowBackdrop(this, glass);
-        GlassTint.Background = glass ? Glass.Tint(dark ? (byte)0x50 : (byte)0x40) : null;
-        GlassVeil.Background = glass ? Solid(dark ? 0x40000000u : 0x50FFFFFFu) : null;
+        // The Fluent theme paints a solid window background unless it runs the backdrop itself; with
+        // our glass the window must be see-through for the blur behind it to show.
+        if (glass)
+            Background = Brushes.Transparent;
+        else
+            ClearValue(BackgroundProperty);
+        Glass.SetWindowBackdrop(this, glass, dark);
+        // The blur and its tint are the window itself (Glass.SetWindowBackdrop). Like macOS, the
+        // sidebar stays clear glass and the page side gets a light veil for long reading.
+        GlassTint.Background = null;
+        Grid.SetColumn(GlassVeil, 1);
+        Grid.SetColumnSpan(GlassVeil, 1);
+        GlassVeil.Background = null; // Windows' acrylic already carries a tint; nothing more on top
 
-        Resources["CardBackground"] = Solid(dark ? (glass ? 0x1CFFFFFFu : 0x0FFFFFFFu) : (glass ? 0x8CFFFFFFu : 0xB3FFFFFFu));
+        Resources["CardBackground"] = Solid(dark ? (glass ? 0x17FFFFFFu : 0x0FFFFFFFu) : (glass ? 0x73FFFFFFu : 0xB3FFFFFFu));
         // Glass cards get a light top edge (the "specular" rim); plain cards a hairline border.
         Resources["CardEdge"] = glass
-            ? Gradient(dark ? 0x70FFFFFFu : 0xFFFFFFFFu, dark ? 0x14FFFFFFu : 0x66FFFFFFu)
+            ? Gradient(dark ? 0x66FFFFFFu : 0xFFFFFFFFu, dark ? 0x12FFFFFFu : 0x80FFFFFFu)
             : Solid(dark ? 0x19FFFFFFu : 0x14000000u);
         Resources["DividerBrush"] = Solid(dark ? 0x1AFFFFFFu : 0x14000000u);
         Resources["CardTitleBrush"] = Solid(dark ? 0xB3FFFFFFu : 0x99000000u);

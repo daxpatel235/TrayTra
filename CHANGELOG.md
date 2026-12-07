@@ -2,6 +2,36 @@
 
 All notable changes to TrayTra. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.2.2] - 2026-12-07
+
+Real glass, like macOS: with the glass look on, the tray menu, its submenus and the recording bar
+show a strong blur of whatever is behind them, with a light tint and a bright edge, and the Settings
+window shows the colours behind it instead of a grey layer. Screenshots in the README.
+
+### Glass look
+
+Settings → General → *Glass effect* (off by default; needs Windows 11 22H2 or later).
+
+| | Before | Now |
+|---|---|---|
+| Tray menu and submenus | Windows' acrylic backdrop (fixed, fairly opaque grey tint) plus a wallpaper-coloured layer on top | Strong blur behind the menu with TrayTra's own light tint (a neutral light/dark base with 12-22 % of the wallpaper's colour), so colours behind glow through; bright 1 px edge |
+| Recording bar | A see-through coloured bar, no blur | Real glass: the same blur and tint as the menus, a bright edge, Windows' rounded corners and shadow |
+| Settings window | Acrylic, then a wallpaper tint and a dark/light veil on top | Windows' acrylic alone, with see-through cards and a bright edge on each card |
+
+- **How:** the menus and the bar use DWM's blur-behind accent (`SetWindowCompositionAttribute`,
+  acrylic blur behind) with the tint set by TrayTra: about 47 % (dark) and 61 % (light) for menus.
+  Windows doesn't draw that blur under a window with a title bar, so the Settings window keeps
+  Windows' acrylic backdrop, now without the extra layers.
+- **Recording bar with glass:** it is a normal window instead of a per-pixel transparent one (the
+  blur needs that), so it appears and disappears without the fade, and its corners are Windows'
+  rounded corners. Turning glass on or off replaces the bar at once, even during a recording.
+- With glass off, nothing changes: Mica in Settings, the usual menus and the see-through bar.
+
+### Docs
+
+- README: screenshots of the recording bar, the tray menu and Settings (dark and light glass),
+  in `docs/screenshots/`.
+
 ## [0.2.1] - 2026-11-27
 
 A new look and dictation features: a floating recording bar, typing the text straight into the app

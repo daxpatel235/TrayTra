@@ -446,7 +446,7 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
     {
         if (_pill is not null)
             return _pill;
-        _pill = new RecordingPill { LevelSource = () => _recording.Level };
+        _pill = new RecordingPill(PillGlass) { LevelSource = () => _recording.Level };
         _pill.PauseClicked += () => SafeRun(TogglePause);
         _pill.StopClicked += () => SafeRun(() => _recording.Stop());
         _pill.CancelClicked += () => SafeRun(CancelRecording);
@@ -461,9 +461,20 @@ internal sealed class TrayController : IAsyncDisposable, Settings.ISettingsHost
         return _pill;
     }
 
-    private void ApplyPillLook() =>
-        _pill?.ApplyLook(Glass.IsDark(_settings.General.Theme), _settings.General.GlassEffect && Glass.IsSupported,
-            _settings.General.PillPosition);
+    private bool PillGlass => _settings.General.GlassEffect && Glass.IsSupported;
+
+    private void ApplyPillLook()
+    {
+        if (_pill is { } pill && pill.IsGlass != PillGlass)
+        {
+            // Glass and the see-through bar are different kinds of window: make a new one.
+            _pill = null;
+            pill.Close();
+            UpdatePill(); // shows the new one if a recording is going on
+            return;
+        }
+        _pill?.ApplyLook(Glass.IsDark(_settings.General.Theme), PillGlass, _settings.General.PillPosition);
+    }
 
     /// <summary>Shows the bar for the recording in progress, or for the stopped one being transcribed.</summary>
     private void UpdatePill()

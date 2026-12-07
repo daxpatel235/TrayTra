@@ -67,10 +67,21 @@ internal sealed class RecordingPill : Window
 
     public Look Showing { get; private set; } = Look.Hidden;
 
-    public RecordingPill()
+    /// <summary>
+    /// True: real glass (a strong blur of what is behind, like macOS). That needs a normal window, not
+    /// a per-pixel transparent one, so the bar is then a rounded glass panel with Windows' own shadow
+    /// and shows/hides without a fade. False: the see-through rounded bar with a drawn shadow.
+    /// Fixed for the window's lifetime; the tray makes a new bar when the setting changes.
+    /// </summary>
+    public bool IsGlass { get; }
+
+    private bool _dark = true;
+
+    public RecordingPill(bool glass)
     {
+        IsGlass = glass && Glass.IsSupported;
         WindowStyle = WindowStyle.None;
-        AllowsTransparency = true;
+        AllowsTransparency = !IsGlass;
         Background = Brushes.Transparent;
         ShowInTaskbar = false;
         ShowActivated = false;
@@ -143,8 +154,11 @@ internal sealed class RecordingPill : Window
                 OpenClicked?.Invoke();
         };
 
-        var root = new Grid { Margin = new Thickness(ShadowRoom), RenderTransform = _slide };
-        root.Children.Add(_shadow);
+        var root = new Grid { Margin = new Thickness(IsGlass ? 0 : ShadowRoom), RenderTransform = _slide };
+        if (IsGlass)
+            _body.CornerRadius = new CornerRadius(8); // matches DWM's rounded window corners
+        else
+            root.Children.Add(_shadow);
         root.Children.Add(_body);
         Content = root;
 
@@ -158,6 +172,8 @@ internal sealed class RecordingPill : Window
             var hwnd = new WindowInteropHelper(this).Handle;
             long ex = GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
             SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST));
+            if (IsGlass)
+                Glass.MakeWindowGlass(this, _dark);
         };
         SizeChanged += (_, _) => PlaceOnScreen();
         ApplyLook(dark: true, glass: false, PillPosition.BottomCenter);
@@ -248,8 +264,17 @@ internal sealed class RecordingPill : Window
     public void ApplyLook(bool dark, bool glass, PillPosition position)
     {
         _position = position;
+        _dark = dark;
         Color baseColor = dark ? Color.FromRgb(0x20, 0x20, 0x20) : Color.FromRgb(0xFB, 0xFB, 0xFB);
-        if (glass)
+        if (IsGlass)
+        {
+            // The window itself is the glass (blur + tint); WPF draws only the bright rim.
+            _body.Background = Brushes.Transparent;
+            _body.BorderBrush = Glass.Rim(dark);
+            if (new WindowInteropHelper(this).Handle != IntPtr.Zero)
+                Glass.MakeWindowGlass(this, dark);
+        }
+        else if (glass)
         {
             // Mix the wallpaper colour in, like the glass menus; a little more see-through.
             var tint = Glass.WallpaperColor();
@@ -280,7 +305,7 @@ internal sealed class RecordingPill : Window
         if (ActualWidth <= 0)
             return;
         var area = SystemParameters.WorkArea; // the main screen, above the taskbar
-        double gap = ScreenGap - ShadowRoom;   // the shadow margin is part of the window
+        double gap = ScreenGap - (IsGlass ? 0 : ShadowRoom); // the drawn shadow's margin is part of the window
         bool center = _position is PillPosition.BottomCenter or PillPosition.TopCenter;
         bool bottom = _position is PillPosition.BottomCenter or PillPosition.BottomRight;
         Left = center ? area.Left + (area.Width - ActualWidth) / 2 : area.Right - ActualWidth - gap;
@@ -356,6 +381,13 @@ internal sealed class RecordingPill : Window
         if (IsVisible && !_hiding)
             return;
         _hiding = false;
+        if (IsGlass)
+        {
+            // A glass window can't fade (window opacity needs a per-pixel transparent window); it just appears.
+            Show();
+            PlaceOnScreen();
+            return;
+        }
         if (!IsVisible)
         {
             Opacity = 0;
@@ -373,8 +405,15 @@ internal sealed class RecordingPill : Window
     {
         if (!IsVisible || _hiding)
             return;
-        _hiding = true;
         _meterTimer.Stop();
+        if (IsGlass)
+        {
+            Hide();
+            Showing = Look.Hidden;
+            SetMark(PausedColor, null, pulse: false);
+            return;
+        }
+        _hiding = true;
         var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(220)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn } };
         fade.Completed += (_, _) =>
         {
